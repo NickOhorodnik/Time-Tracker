@@ -54,7 +54,7 @@ export function createDefaultPointsRoles(nowIso = new Date().toISOString()): Poi
       monthlyBasePoints: 0,
       timeEarningEnabled: true,
       minutesPerPoint: 30,
-      eligibleTimeMode: 'all',
+      eligibleTimeMode: 'selected_categories',
       positiveGraceMonths: 1,
       negativeCarryover: true,
       manualAwardsEnabled: true,
@@ -254,7 +254,7 @@ export function resolveEffectiveEmployeePointsConfig(
     monthlyBasePoints: Math.max(0, monthlyBasePoints),
     timeEarningEnabled,
     minutesPerPoint,
-    eligibleTimeMode: roleConfig.eligibleTimeMode || 'all',
+    eligibleTimeMode: roleConfig.eligibleTimeMode || 'selected_categories',
     positiveGraceMonths:
       roleConfig.positiveGraceMonths !== undefined && roleConfig.positiveGraceMonths !== null
         ? Math.max(0, Math.floor(Number(roleConfig.positiveGraceMonths)))
@@ -470,10 +470,10 @@ export function computeEmployeePointsState(
           }
           spentPointsTotal = Math.max(0, spentPointsTotal - actualRestored);
           if (isCurrentMonth) spentPointsCurrentMonth = Math.max(0, spentPointsCurrentMonth - actualRestored);
-        } else {
-          // Fallback if spend slices missing: only restore if explicit expiresAtUtc hasn't expired
-          const fallbackExpMs = tx.expiresAtUtc ? Date.parse(tx.expiresAtUtc) : Number.MAX_SAFE_INTEGER;
-          if (fallbackExpMs > txTimeMs) {
+        } else if (!origSpendId) {
+          // Only unlinked refunds with an explicit unexpired expiry date can restore credit
+          const fallbackExpMs = tx.expiresAtUtc ? Date.parse(tx.expiresAtUtc) : Number.NaN;
+          if (!Number.isNaN(fallbackExpMs) && fallbackExpMs > txTimeMs) {
             addPositiveCredit(tx.id, refundAmt, txMonthKey, tx.expiresAtUtc || '');
             spentPointsTotal = Math.max(0, spentPointsTotal - refundAmt);
             if (isCurrentMonth) spentPointsCurrentMonth = Math.max(0, spentPointsCurrentMonth - refundAmt);

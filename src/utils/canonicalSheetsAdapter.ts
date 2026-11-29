@@ -1601,9 +1601,9 @@ export function fromCanonicalPointsRoleRow(row: Record<string, any>): PointsRole
   const rawRole = pickCanonicalField(row, ['roleId', 'role_id', 'id']);
   if (!rawRole) return null;
   const roleId = normalizePointsRoleId(rawRole);
-  const rawMode = String(pickCanonicalField(row, ['eligibleTimeMode', 'eligible_time_mode']) || 'all').trim().toLowerCase();
+  const rawMode = String(pickCanonicalField(row, ['eligibleTimeMode', 'eligible_time_mode']) || '').trim().toLowerCase();
   const eligibleTimeMode: PointsEligibleTimeMode =
-    rawMode === 'selected_categories' || rawMode === 'eligible_only' ? rawMode : 'all';
+    rawMode === 'all' ? 'all' : rawMode === 'eligible_only' ? 'eligible_only' : 'selected_categories';
 
   return {
     roleId,
@@ -1630,9 +1630,11 @@ export function toCanonicalPointsRoleRow(role: PointsRoleConfig): Record<string,
     monthly_base_points: Math.max(0, Number(role.monthlyBasePoints) || 0),
     time_earning_enabled: Boolean(role.timeEarningEnabled),
     minutes_per_point: Math.max(1, Number(role.minutesPerPoint) || 30),
-    eligible_time_mode: role.eligibleTimeMode || 'all',
+    eligible_time_mode: role.eligibleTimeMode || 'selected_categories',
     positive_grace_months: Math.max(0, Math.floor(Number(role.positiveGraceMonths ?? 1))),
     negative_carryover: role.negativeCarryover !== false,
+    manual_awards_enabled: role.manualAwardsEnabled !== false,
+    manual_deductions_enabled: role.manualDeductionsEnabled !== false,
     active: role.active !== false,
     updated_at_utc: role.updatedAtUtc || new Date().toISOString(),
   };

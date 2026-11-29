@@ -162,6 +162,7 @@ export const PointsReasonsView: React.FC<PointsReasonsViewProps> = ({
 
       {feedback && (
         <div
+          role={feedback.type === 'error' ? 'alert' : 'status'}
           className={`rounded-2xl p-3.5 text-xs flex items-start gap-2.5 border ${
             feedback.type === 'success'
               ? 'bg-emerald-500/10 border-emerald-500/30 text-emerald-300'
@@ -209,8 +210,9 @@ export const PointsReasonsView: React.FC<PointsReasonsViewProps> = ({
           </div>
 
           <div className="space-y-1">
-            <label className="text-xs text-gray-2 block">Тип операції</label>
+            <label htmlFor="reason-op-type" className="text-xs text-gray-2 block">Тип операції</label>
             <select
+              id="reason-op-type"
               value={operationType}
               onChange={(e) => setOperationType(e.target.value as PointsReasonOperationType)}
               className="w-full bg-bg-2 border border-border-default rounded-xl px-3 py-2 text-xs text-fg focus:outline-none focus:border-accent"
@@ -222,8 +224,9 @@ export const PointsReasonsView: React.FC<PointsReasonsViewProps> = ({
           </div>
 
           <div className="space-y-1">
-            <label className="text-xs text-gray-2 block">Назва причини *</label>
+            <label htmlFor="reason-name" className="text-xs text-gray-2 block">Назва причини *</label>
             <input
+              id="reason-name"
               type="text"
               required
               value={name}
@@ -235,8 +238,9 @@ export const PointsReasonsView: React.FC<PointsReasonsViewProps> = ({
 
           <div className="grid grid-cols-2 gap-3">
             <div className="space-y-1">
-              <label className="text-xs text-gray-2 block">Бали за замовчуванням</label>
+              <label htmlFor="reason-default-points" className="text-xs text-gray-2 block">Бали за замовчуванням</label>
               <input
+                id="reason-default-points"
                 type="number"
                 min={0}
                 disabled={operationType === 'neutral_self_report'}
@@ -247,8 +251,9 @@ export const PointsReasonsView: React.FC<PointsReasonsViewProps> = ({
             </div>
 
             <div className="space-y-1">
-              <label className="text-xs text-gray-2 block">Порядок</label>
+              <label htmlFor="reason-sort-order" className="text-xs text-gray-2 block">Порядок</label>
               <input
+                id="reason-sort-order"
                 type="number"
                 min={1}
                 value={sortOrder}
@@ -267,6 +272,7 @@ export const PointsReasonsView: React.FC<PointsReasonsViewProps> = ({
                   <button
                     key={role}
                     type="button"
+                    aria-pressed={checked}
                     onClick={() => toggleRole(role)}
                     className={`flex-1 py-2 px-3 rounded-xl text-xs font-semibold border transition-colors cursor-pointer ${
                       checked
@@ -282,8 +288,9 @@ export const PointsReasonsView: React.FC<PointsReasonsViewProps> = ({
           </div>
 
           <div className="space-y-1">
-            <label className="text-xs text-gray-2 block">Опис (опційно)</label>
+            <label htmlFor="reason-description" className="text-xs text-gray-2 block">Опис (опційно)</label>
             <textarea
+              id="reason-description"
               rows={2}
               value={description}
               onChange={(e) => setDescription(e.target.value)}

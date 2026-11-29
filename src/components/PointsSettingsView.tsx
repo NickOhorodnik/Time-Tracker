@@ -296,6 +296,7 @@ export const PointsSettingsView: React.FC<PointsSettingsViewProps> = ({
 
       {feedback && (
         <div
+          role={feedback.type === 'error' ? 'alert' : 'status'}
           className={`rounded-2xl p-3.5 text-xs flex items-start gap-2.5 border ${
             feedback.type === 'success'
               ? 'bg-emerald-500/10 border-emerald-500/30 text-emerald-300'
@@ -355,8 +356,9 @@ export const PointsSettingsView: React.FC<PointsSettingsViewProps> = ({
 
                 <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                   <div className="space-y-1">
-                    <label className="text-xs text-gray-2 block">Місячна база балів</label>
+                    <label htmlFor={`role-${roleId}-base`} className="text-xs text-gray-2 block">Місячна база балів</label>
                     <input
+                      id={`role-${roleId}-base`}
                       type="number"
                       min={0}
                       disabled={isReadOnly}
@@ -367,8 +369,9 @@ export const PointsSettingsView: React.FC<PointsSettingsViewProps> = ({
                   </div>
 
                   <div className="space-y-1">
-                    <label className="text-xs text-gray-2 block">Хвилин за 1 бал (час)</label>
+                    <label htmlFor={`role-${roleId}-mpp`} className="text-xs text-gray-2 block">Хвилин за 1 бал (час)</label>
                     <input
+                      id={`role-${roleId}-mpp`}
                       type="number"
                       min={1}
                       disabled={isReadOnly}
@@ -379,8 +382,9 @@ export const PointsSettingsView: React.FC<PointsSettingsViewProps> = ({
                   </div>
 
                   <div className="space-y-1">
-                    <label className="text-xs text-gray-2 block">Режим врахування часу</label>
+                    <label htmlFor={`role-${roleId}-mode`} className="text-xs text-gray-2 block">Режим врахування часу</label>
                     <select
+                      id={`role-${roleId}-mode`}
                       disabled={isReadOnly}
                       value={cfg.eligibleTimeMode}
                       onChange={(e) =>
@@ -394,8 +398,9 @@ export const PointsSettingsView: React.FC<PointsSettingsViewProps> = ({
                   </div>
 
                   <div className="space-y-1">
-                    <label className="text-xs text-gray-2 block">Термін згорання (міс.)</label>
+                    <label htmlFor={`role-${roleId}-grace`} className="text-xs text-gray-2 block">Термін згорання (міс.)</label>
                     <input
+                      id={`role-${roleId}-grace`}
                       type="number"
                       min={0}
                       disabled={isReadOnly}
@@ -408,7 +413,7 @@ export const PointsSettingsView: React.FC<PointsSettingsViewProps> = ({
                   </div>
                 </div>
 
-                <div className="flex flex-wrap gap-4 pt-1">
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5 pt-1">
                   <label className="flex items-center gap-2 text-xs text-fg cursor-pointer">
                     <input
                       type="checkbox"
@@ -429,6 +434,28 @@ export const PointsSettingsView: React.FC<PointsSettingsViewProps> = ({
                       className="accent-accent disabled:opacity-60"
                     />
                     <span>Переносити від’ємний баланс (борг)</span>
+                  </label>
+
+                  <label className="flex items-center gap-2 text-xs text-fg cursor-pointer">
+                    <input
+                      type="checkbox"
+                      disabled={isReadOnly}
+                      checked={cfg.manualAwardsEnabled !== false}
+                      onChange={(e) => updateRoleField(roleId, 'manualAwardsEnabled', e.target.checked)}
+                      className="accent-accent disabled:opacity-60"
+                    />
+                    <span>Дозволити ручні нарахування</span>
+                  </label>
+
+                  <label className="flex items-center gap-2 text-xs text-fg cursor-pointer">
+                    <input
+                      type="checkbox"
+                      disabled={isReadOnly}
+                      checked={cfg.manualDeductionsEnabled !== false}
+                      onChange={(e) => updateRoleField(roleId, 'manualDeductionsEnabled', e.target.checked)}
+                      className="accent-accent disabled:opacity-60"
+                    />
+                    <span>Дозволити ручні списання</span>
                   </label>
                 </div>
               </div>

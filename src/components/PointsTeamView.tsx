@@ -15,6 +15,7 @@ import {
   ShieldAlert,
   TrendingDown,
   TrendingUp,
+  Users,
 } from 'lucide-react';
 import {
   Employee,
@@ -112,10 +113,24 @@ export const PointsTeamView: React.FC<PointsTeamViewProps> = ({
 
   const [filterMonth, setFilterMonth] = useState<string>('all');
   const [filterOpType, setFilterOpType] = useState<string>('all');
+  const [ledgerScope, setLedgerScope] = useState<'selected' | 'all'>('selected');
   const [statusFeedback, setStatusFeedback] = useState<{ type: 'success' | 'error'; text: string } | null>(null);
   const [isSubmitting, setIsSubmitting] = useState(false);
 
   const currentKyivMonth = useMemo(() => getKyivDateParts(new Date()).monthKey, []);
+
+  useEffect(() => {
+    const onKeyDown = (ev: KeyboardEvent) => {
+      if (ev.key === 'Escape') {
+        if (confirmOpen) setConfirmOpen(false);
+        if (reverseTarget) setReverseTarget(null);
+      }
+    };
+    if (confirmOpen || reverseTarget) {
+      window.addEventListener('keydown', onKeyDown);
+      return () => window.removeEventListener('keydown', onKeyDown);
+    }
+  }, [confirmOpen, reverseTarget]);
 
   useEffect(() => {
     if (!selectedEmployeeId || !employees.some((e) => e.id === selectedEmployeeId)) {
@@ -137,6 +152,14 @@ export const PointsTeamView: React.FC<PointsTeamViewProps> = ({
     if (!selectedEmployeeId || !effectiveConfig) return null;
     return computeEmployeePointsState(selectedEmployeeId, effectiveConfig, pointsTransactions);
   }, [selectedEmployeeId, effectiveConfig, pointsTransactions]);
+
+  const teamWalletRows = useMemo(() => {
+    return employees.map((emp) => {
+      const cfg = resolveEffectiveEmployeePointsConfig(emp.id, pointsRoles, pointsProfiles);
+      const wallet = computeEmployeePointsState(emp.id, cfg, pointsTransactions);
+      return { emp, cfg, wallet };
+    });
+  }, [employees, pointsRoles, pointsProfiles, pointsTransactions]);
 
   const filteredReasons = useMemo(() => {
     if (!effectiveConfig) return [];
@@ -176,10 +199,11 @@ export const PointsTeamView: React.FC<PointsTeamViewProps> = ({
   const employeeMonths = useMemo(() => {
     const set = new Set<string>([currentKyivMonth]);
     pointsTransactions
-      .filter((t) => t.employeeId === selectedEmployeeId && t.monthKey)
+      .filter((t) => ledgerScope === 'all' || t.employeeId === selectedEmployeeId)
+      .filter((t) => Boolean(t.monthKey))
       .forEach((t) => set.add(t.monthKey));
     return Array.from(set).sort().reverse();
-  }, [pointsTransactions, selectedEmployeeId, currentKyivMonth]);
+  }, [pointsTransactions, selectedEmployeeId, ledgerScope, currentKyivMonth]);
 
   const reversedTxIds = useMemo(() => {
     const s = new Set<string>();
@@ -193,11 +217,11 @@ export const PointsTeamView: React.FC<PointsTeamViewProps> = ({
 
   const filteredLedger = useMemo(() => {
     return pointsTransactions
-      .filter((t) => t.employeeId === selectedEmployeeId)
+      .filter((t) => ledgerScope === 'all' || t.employeeId === selectedEmployeeId)
       .filter((t) => filterMonth === 'all' || t.monthKey === filterMonth)
       .filter((t) => filterOpType === 'all' || t.operationType === filterOpType)
       .sort((a, b) => (b.occurredAtUtc || b.createdAtUtc || '').localeCompare(a.occurredAtUtc || a.createdAtUtc || ''));
-  }, [pointsTransactions, selectedEmployeeId, filterMonth, filterOpType]);
+  }, [pointsTransactions, selectedEmployeeId, ledgerScope, filterMonth, filterOpType]);
 
   const duplicateWarning = useMemo(() => {
     if (!selectedEmployeeId || !comment.trim()) return null;
@@ -238,10 +262,39 @@ export const PointsTeamView: React.FC<PointsTeamViewProps> = ({
     [entries, selectedEmployeeId]
   );
 
+  const isOpDisabledForRole = useMemo(() => {
+    if (!effectiveConfig) return false;
+    if (!effectiveConfig.pointsEnabled) return true;
+    if (operationType === 'manual_award' && !effectiveConfig.manualAwardsEnabled) return true;
+    if (operationType === 'manual_deduction' && !effectiveConfig.manualDeductionsEnabled) return true;
+    return false;
+  }, [effectiveConfig, operationType]);
+
+  const isDuplicatePenaltyBlocked = operationType === 'manual_deduction' && Boolean(duplicateWarning);
+
   const handleOpenConfirm = (e: React.FormEvent) => {
     e.preventDefault();
     if (effectiveReadOnly) return;
     setStatusFeedback(null);
+    if (effectiveConfig && !effectiveConfig.pointsEnabled) {
+      setStatusFeedback({ type: 'error', text: 'Систему балів вимкнено для цього співробітника або ролі.' });
+      return;
+    }
+    if (operationType === 'manual_award' && effectiveConfig && !effectiveConfig.manualAwardsEnabled) {
+      setStatusFeedback({ type: 'error', text: `Ручні нарахування вимкнено для ролі «${effectiveConfig.roleName}».` });
+      return;
+    }
+    if (operationType === 'manual_deduction' && effectiveConfig && !effectiveConfig.manualDeductionsEnabled) {
+      setStatusFeedback({ type: 'error', text: `Ручні списання вимкнено для ролі «${effectiveConfig.roleName}».` });
+      return;
+    }
+    if (isDuplicatePenaltyBlocked) {
+      setStatusFeedback({
+        type: 'error',
+        text: 'Повторне списання за ту саму причину та інцидент заблоковано. Змініть деталі або сторнуйте попередній запис.',
+      });
+      return;
+    }
     const validation = buildManualAdjustmentTransaction({
       employeeId: selectedEmployeeId,
       operationType,
@@ -443,6 +496,7 @@ export const PointsTeamView: React.FC<PointsTeamViewProps> = ({
 
       {statusFeedback && (
         <div
+          role={statusFeedback.type === 'error' ? 'alert' : 'status'}
           className={`rounded-2xl p-3.5 text-xs flex items-start gap-2.5 border ${
             statusFeedback.type === 'success'
               ? 'bg-emerald-500/10 border-emerald-500/30 text-emerald-300'
@@ -455,6 +509,89 @@ export const PointsTeamView: React.FC<PointsTeamViewProps> = ({
             <AlertTriangle className="w-4 h-4 shrink-0 mt-0.5" />
           )}
           <span>{statusFeedback.text}</span>
+        </div>
+      )}
+
+      {/* Team Wallets Overview */}
+      {teamWalletRows.length > 0 && (
+        <div className="bg-bg-1 border border-border-default rounded-3xl overflow-hidden shadow-lg">
+          <div className="px-5 py-3.5 border-b border-border-default flex items-center justify-between gap-2">
+            <div className="text-xs font-bold text-fg uppercase tracking-wider flex items-center gap-2">
+              <Users className="w-4 h-4 text-accent" />
+              <span>Зведений стан гаманців команди ({currentKyivMonth})</span>
+            </div>
+            <span className="text-[11px] text-gray-2 hidden sm:inline">
+              Оберіть співробітника для деталей та операцій
+            </span>
+          </div>
+          <div className="overflow-x-auto">
+            <table className="w-full text-left border-collapse text-xs">
+              <thead>
+                <tr className="border-b border-border-default bg-bg-2 text-[11px] text-gray-2 uppercase tracking-wider">
+                  <th className="py-2.5 px-4">Співробітник</th>
+                  <th className="py-2.5 px-3">Роль балів</th>
+                  <th className="py-2.5 px-3 text-right">Доступно</th>
+                  <th className="py-2.5 px-3 text-right">База міс.</th>
+                  <th className="py-2.5 px-3 text-right">Нараховано</th>
+                  <th className="py-2.5 px-3 text-right">Списано</th>
+                  <th className="py-2.5 px-4 text-right">Згорає / Борг</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-border-default">
+                {teamWalletRows.map(({ emp, cfg, wallet }) => {
+                  const isSel = emp.id === selectedEmployeeId;
+                  return (
+                    <tr
+                      key={emp.id}
+                      onClick={() => setSelectedEmployeeId(emp.id)}
+                      className={`cursor-pointer transition-colors ${
+                        isSel ? 'bg-accent/10' : 'hover:bg-bg-2/60'
+                      }`}
+                    >
+                      <td className="py-2.5 px-4">
+                        <div className="font-semibold text-fg flex items-center gap-1.5">
+                          <span>{emp.name}</span>
+                          {emp.status === 'archived' && (
+                            <span className="text-[10px] text-gray-1 font-normal">(архів)</span>
+                          )}
+                          {!cfg.pointsEnabled && (
+                            <span className="text-[10px] px-1.5 py-0.5 rounded bg-danger/15 text-danger">вимкн.</span>
+                          )}
+                        </div>
+                        {emp.role && <div className="text-[10px] text-gray-1">{emp.role}</div>}
+                      </td>
+                      <td className="py-2.5 px-3">
+                        <span className="px-2 py-0.5 rounded-full text-[10px] font-semibold bg-bg-2 border border-border-default text-fg">
+                          {POINTS_ROLE_LABELS[cfg.pointsRole]}
+                        </span>
+                      </td>
+                      <td className="py-2.5 px-3 text-right font-mono font-bold text-accent tabular-nums">
+                        {wallet.availablePoints}
+                      </td>
+                      <td className="py-2.5 px-3 text-right font-mono text-gray-2 tabular-nums">
+                        {wallet.monthlyAllocatedPoints}/{wallet.monthlyBasePoints}
+                      </td>
+                      <td className="py-2.5 px-3 text-right font-mono text-emerald-400 tabular-nums">
+                        +{wallet.earnedPointsCurrentMonth}
+                      </td>
+                      <td className="py-2.5 px-3 text-right font-mono text-danger tabular-nums">
+                        -{wallet.deductedPointsCurrentMonth}
+                      </td>
+                      <td className="py-2.5 px-4 text-right font-mono tabular-nums">
+                        {wallet.debtCarriedForward > 0 ? (
+                          <span className="text-danger">-{wallet.debtCarriedForward} борг</span>
+                        ) : wallet.expiringSoonPoints > 0 ? (
+                          <span className="text-amber-400">{wallet.expiringSoonPoints} згор.</span>
+                        ) : (
+                          <span className="text-gray-1">—</span>
+                        )}
+                      </td>
+                    </tr>
+                  );
+                })}
+              </tbody>
+            </table>
+          </div>
         </div>
       )}
 
@@ -596,8 +733,9 @@ export const PointsTeamView: React.FC<PointsTeamViewProps> = ({
           <div className="grid grid-cols-3 gap-1.5 bg-bg-2 p-1 rounded-xl border border-border-default">
             <button
               type="button"
+              disabled={effectiveConfig ? !effectiveConfig.manualAwardsEnabled : false}
               onClick={() => setOperationType('manual_award')}
-              className={`py-2 px-2 rounded-lg text-xs font-semibold flex items-center justify-center gap-1 transition-all cursor-pointer ${
+              className={`py-2 px-2 rounded-lg text-xs font-semibold flex items-center justify-center gap-1 transition-all cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed ${
                 operationType === 'manual_award'
                   ? 'bg-emerald-600 text-fg shadow'
                   : 'text-gray-2 hover:text-fg'
@@ -608,8 +746,9 @@ export const PointsTeamView: React.FC<PointsTeamViewProps> = ({
             </button>
             <button
               type="button"
+              disabled={effectiveConfig ? !effectiveConfig.manualDeductionsEnabled : false}
               onClick={() => setOperationType('manual_deduction')}
-              className={`py-2 px-2 rounded-lg text-xs font-semibold flex items-center justify-center gap-1 transition-all cursor-pointer ${
+              className={`py-2 px-2 rounded-lg text-xs font-semibold flex items-center justify-center gap-1 transition-all cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed ${
                 operationType === 'manual_deduction'
                   ? 'bg-danger text-fg shadow'
                   : 'text-gray-2 hover:text-fg'
@@ -634,8 +773,9 @@ export const PointsTeamView: React.FC<PointsTeamViewProps> = ({
 
           <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
             <div className="sm:col-span-2 space-y-1">
-              <label className="text-xs text-gray-2 block">Причина</label>
+              <label htmlFor="pt-reason-select" className="text-xs text-gray-2 block">Причина</label>
               <select
+                id="pt-reason-select"
                 value={reasonId}
                 onChange={(e) => handleSelectReason(e.target.value)}
                 className="w-full bg-bg-2 border border-border-default rounded-xl px-3 py-2 text-xs text-fg focus:outline-none focus:border-accent"
@@ -651,8 +791,9 @@ export const PointsTeamView: React.FC<PointsTeamViewProps> = ({
             </div>
 
             <div className="space-y-1">
-              <label className="text-xs text-gray-2 block">Кількість балів</label>
+              <label htmlFor="pt-amount-input" className="text-xs text-gray-2 block">Кількість балів</label>
               <input
+                id="pt-amount-input"
                 type="number"
                 min={operationType === 'neutral_self_report' ? 0 : 1}
                 disabled={operationType === 'neutral_self_report'}
@@ -665,8 +806,9 @@ export const PointsTeamView: React.FC<PointsTeamViewProps> = ({
 
           {reasonId === OTHER_REASON_ID && (
             <div className="space-y-1">
-              <label className="text-xs text-gray-2 block">Пояснення для причини «Інше» *</label>
+              <label htmlFor="pt-custom-explanation" className="text-xs text-gray-2 block">Пояснення для причини «Інше» *</label>
               <input
+                id="pt-custom-explanation"
                 type="text"
                 required
                 value={customExplanation}
@@ -678,8 +820,9 @@ export const PointsTeamView: React.FC<PointsTeamViewProps> = ({
           )}
 
           <div className="space-y-1">
-            <label className="text-xs text-gray-2 block">Коментар (обов’язково) *</label>
+            <label htmlFor="pt-comment-input" className="text-xs text-gray-2 block">Коментар (обов’язково) *</label>
             <textarea
+              id="pt-comment-input"
               rows={2}
               required
               value={comment}
@@ -691,8 +834,9 @@ export const PointsTeamView: React.FC<PointsTeamViewProps> = ({
 
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
             <div className="space-y-1">
-              <label className="text-xs text-gray-2 block">Проєкт (опційно)</label>
+              <label htmlFor="pt-project-select" className="text-xs text-gray-2 block">Проєкт (опційно)</label>
               <select
+                id="pt-project-select"
                 value={projectId}
                 onChange={(e) => setProjectId(e.target.value)}
                 className="w-full bg-bg-2 border border-border-default rounded-xl px-3 py-2 text-xs text-fg focus:outline-none focus:border-accent"
@@ -707,8 +851,9 @@ export const PointsTeamView: React.FC<PointsTeamViewProps> = ({
             </div>
 
             <div className="space-y-1">
-              <label className="text-xs text-gray-2 block">Пов’язаний співробітник (опційно)</label>
+              <label htmlFor="pt-related-select" className="text-xs text-gray-2 block">Пов’язаний співробітник (опційно)</label>
               <select
+                id="pt-related-select"
                 value={relatedEmployeeId}
                 onChange={(e) => setRelatedEmployeeId(e.target.value)}
                 className="w-full bg-bg-2 border border-border-default rounded-xl px-3 py-2 text-xs text-fg focus:outline-none focus:border-accent"
@@ -725,8 +870,9 @@ export const PointsTeamView: React.FC<PointsTeamViewProps> = ({
 
           {recentSegmentsForEmployee.length > 0 && (
             <div className="space-y-1">
-              <label className="text-xs text-gray-2 block">Пов’язаний запис часу (опційно)</label>
+              <label htmlFor="pt-segment-select" className="text-xs text-gray-2 block">Пов’язаний запис часу (опційно)</label>
               <select
+                id="pt-segment-select"
                 value={segmentId}
                 onChange={(e) => setSegmentId(e.target.value)}
                 className="w-full bg-bg-2 border border-border-default rounded-xl px-3 py-2 text-xs text-fg focus:outline-none focus:border-accent"
@@ -742,22 +888,42 @@ export const PointsTeamView: React.FC<PointsTeamViewProps> = ({
           )}
 
           {duplicateWarning && (
-            <div className="bg-amber-500/10 border border-amber-500/30 rounded-xl p-3 text-[11px] text-amber-300 flex items-start gap-2">
+            <div
+              role={isDuplicatePenaltyBlocked ? 'alert' : 'status'}
+              className={`rounded-xl p-3 text-[11px] flex items-start gap-2 border ${
+                isDuplicatePenaltyBlocked
+                  ? 'bg-danger/10 border-danger/30 text-danger'
+                  : 'bg-amber-500/10 border-amber-500/30 text-amber-300'
+              }`}
+            >
               <AlertTriangle className="w-4 h-4 shrink-0 mt-0.5" />
               <div>
-                Можливий дублікат інциденту: схожа операція «{duplicateWarning.reasonSnapshot}» вже записана{' '}
-                {formatKyivDateTime(duplicateWarning.occurredAtUtc)}.
+                {isDuplicatePenaltyBlocked ? (
+                  <>
+                    Повторне списання за той самий інцидент заблоковано: операція «{duplicateWarning.reasonSnapshot}» уже записана{' '}
+                    {formatKyivDateTime(duplicateWarning.occurredAtUtc)}.
+                  </>
+                ) : (
+                  <>
+                    Можливий дублікат інциденту: схожа операція «{duplicateWarning.reasonSnapshot}» вже записана{' '}
+                    {formatKyivDateTime(duplicateWarning.occurredAtUtc)}.
+                  </>
+                )}
               </div>
             </div>
           )}
 
           <button
             type="submit"
-            disabled={isSubmitting || isCurrentPeriodClosed || !effectiveConfig?.pointsEnabled}
+            disabled={isSubmitting || isCurrentPeriodClosed || isOpDisabledForRole || isDuplicatePenaltyBlocked}
             className="w-full py-3 rounded-2xl bg-accent hover:bg-accent/90 text-bg-1 font-bold text-xs shadow-lg shadow-accent/20 transition-all cursor-pointer disabled:opacity-50"
           >
             {isCurrentPeriodClosed
               ? `Період ${currentKyivMonth} закрито`
+              : isOpDisabledForRole
+              ? 'Операцію вимкнено для ролі'
+              : isDuplicatePenaltyBlocked
+              ? 'Дублікат списання заблоковано'
               : 'Переглянути та підтвердити операцію'}
           </button>
         </form>
@@ -772,6 +938,16 @@ export const PointsTeamView: React.FC<PointsTeamViewProps> = ({
             </div>
 
             <div className="flex flex-wrap items-center gap-2">
+              <select
+                aria-label="Обсяг журналу"
+                value={ledgerScope}
+                onChange={(e) => setLedgerScope(e.target.value === 'all' ? 'all' : 'selected')}
+                className="bg-bg-2 border border-border-default rounded-xl px-3 py-1.5 text-xs text-fg focus:outline-none focus:border-accent"
+              >
+                <option value="selected">Обраний співробітник</option>
+                <option value="all">Уся команда</option>
+              </select>
+
               <select
                 aria-label="Фільтр місяця"
                 value={filterMonth}
@@ -805,13 +981,14 @@ export const PointsTeamView: React.FC<PointsTeamViewProps> = ({
           <div className="divide-y divide-border-default max-h-[620px] overflow-y-auto">
             {filteredLedger.length === 0 ? (
               <div className="p-10 text-center text-xs text-gray-1">
-                Для обраного співробітника та фільтрів операцій балів ще немає.
+                Для обраних фільтрів операцій балів ще немає.
               </div>
             ) : (
               filteredLedger.map((tx) => {
                 const isPositive = tx.pointsDelta > 0;
                 const isNeutral = tx.pointsDelta === 0;
                 const isReversed = reversedTxIds.has(tx.id);
+                const ownerEmp = employees.find((e) => e.id === tx.employeeId);
                 const relEmp = tx.relatedEmployeeId
                   ? employees.find((e) => e.id === tx.relatedEmployeeId)
                   : null;
@@ -824,6 +1001,11 @@ export const PointsTeamView: React.FC<PointsTeamViewProps> = ({
                   <div key={tx.id} className="p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
                     <div className="space-y-1 min-w-0">
                       <div className="flex flex-wrap items-center gap-2">
+                        {ledgerScope === 'all' && ownerEmp && (
+                          <span className="text-[11px] font-semibold px-2 py-0.5 rounded bg-accent/15 text-accent">
+                            {ownerEmp.name}
+                          </span>
+                        )}
                         <span className="text-[11px] font-semibold px-2 py-0.5 rounded bg-bg-2 border border-border-default text-gray-2">
                           {POINTS_OPERATION_LABELS[tx.operationType] || tx.operationType}
                         </span>
@@ -884,9 +1066,14 @@ export const PointsTeamView: React.FC<PointsTeamViewProps> = ({
 
       {/* Confirmation Modal */}
       {confirmOpen && (
-        <div className="fixed inset-0 z-50 bg-black/80 backdrop-blur-sm flex items-center justify-center p-4">
+        <div
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="pt-confirm-modal-title"
+          className="fixed inset-0 z-50 bg-black/80 backdrop-blur-sm flex items-center justify-center p-4"
+        >
           <div className="bg-bg-1 border border-border-default rounded-3xl p-6 max-w-md w-full space-y-4 shadow-2xl">
-            <h3 className="text-base font-bold text-fg">Підтвердження операції балів</h3>
+            <h3 id="pt-confirm-modal-title" className="text-base font-bold text-fg">Підтвердження операції балів</h3>
             <div className="bg-bg-2 border border-border-default rounded-2xl p-4 space-y-2 text-xs">
               <div className="flex justify-between">
                 <span className="text-gray-2">Співробітник:</span>
@@ -945,20 +1132,26 @@ export const PointsTeamView: React.FC<PointsTeamViewProps> = ({
 
       {/* Reversal Modal */}
       {reverseTarget && (
-        <div className="fixed inset-0 z-50 bg-black/80 backdrop-blur-sm flex items-center justify-center p-4">
+        <div
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="pt-reverse-modal-title"
+          className="fixed inset-0 z-50 bg-black/80 backdrop-blur-sm flex items-center justify-center p-4"
+        >
           <form
             onSubmit={handleConfirmReverse}
             className="bg-bg-1 border border-border-default rounded-3xl p-6 max-w-md w-full space-y-4 shadow-2xl"
           >
-            <h3 className="text-base font-bold text-fg">Сторнувати операцію</h3>
+            <h3 id="pt-reverse-modal-title" className="text-base font-bold text-fg">Сторнувати операцію</h3>
             <p className="text-xs text-gray-2">
               Створиться компенсуючий запис на суму{' '}
               <strong className="text-fg">{-reverseTarget.pointsDelta} б.</strong> для «{reverseTarget.reasonSnapshot}».
               Вихідний рядок журналу залишається незмінним.
             </p>
             <div className="space-y-1">
-              <label className="text-xs text-gray-2 block">Причина сторнування *</label>
+              <label htmlFor="pt-reverse-comment" className="text-xs text-gray-2 block">Причина сторнування *</label>
               <textarea
+                id="pt-reverse-comment"
                 rows={2}
                 required
                 value={reverseComment}

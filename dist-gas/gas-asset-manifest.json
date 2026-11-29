@@ -9,8 +9,8 @@
   ],
   "maxPartialCapBytes": 3150000,
   "appsScriptProjectLimitBytes": 52428800,
-  "totalGeneratedHtmlBytes": 4143457,
-  "totalGasProjectBytes": 4317026,
+  "totalGeneratedHtmlBytes": 4152656,
+  "totalGasProjectBytes": 4331312,
   "generatedFiles": [
     {
       "fileName": "Index.html",
@@ -34,7 +34,7 @@
     },
     {
       "fileName": "AppScript.html",
-      "bytes": 660078
+      "bytes": 669277
     }
   ],
   "assets": [

@@ -3142,7 +3142,7 @@ function readPointsAndRewardsBundleServer_(ss) {
   var pointsRoles = rawByKey.roles.map(function(r) {
     var rId = formatSheetCell(r['role_id'], 'text').trim().toLowerCase() === 'manager' ? 'manager' : 'performer';
     var modeRaw = formatSheetCell(r['eligible_time_mode'], 'text').trim().toLowerCase();
-    var mode = (modeRaw === 'selected_categories' || modeRaw === 'eligible_only') ? modeRaw : 'all';
+    var mode = modeRaw === 'all' ? 'all' : 'selected_categories';
     return {
       roleId: rId,
       name: formatSheetCell(r['назва'], 'text').trim() || (rId === 'manager' ? 'Керівник' : 'Виконавець'),
@@ -3153,6 +3153,8 @@ function readPointsAndRewardsBundleServer_(ss) {
       eligibleTimeMode: mode,
       positiveGraceMonths: Math.max(0, Math.floor(Number(r['positive_grace_months'] !== '' ? r['positive_grace_months'] : 1) || 0)),
       negativeCarryover: parseCanonicalBool(r['negative_carryover'], true),
+      manualAwardsEnabled: parseCanonicalBool(r['manual_awards_enabled'], true),
+      manualDeductionsEnabled: parseCanonicalBool(r['manual_deductions_enabled'], true),
       active: parseCanonicalBool(r['active'], true),
       updatedAtUtc: formatSheetCell(r['updated_at_utc'], 'text').trim()
     };
@@ -3178,8 +3180,11 @@ function readPointsAndRewardsBundleServer_(ss) {
     var name = formatSheetCell(r['назва'], 'text').trim();
     if (!id || !name) return null;
     var opRaw = formatSheetCell(r['operation_type'], 'text').trim().toLowerCase();
-    var op = (opRaw === 'manual_award' || opRaw === 'manual_deduction' || opRaw === 'neutral_self_report')
-      ? opRaw : 'neutral_self_report';
+    var op = (opRaw === 'manual_award' || opRaw === 'award' || opRaw === 'нарахування')
+      ? 'manual_award'
+      : (opRaw === 'manual_deduction' || opRaw === 'deduct' || opRaw === 'deduction' || opRaw === 'списання')
+        ? 'manual_deduction'
+        : 'neutral_self_report';
     var rolesStr = formatSheetCell(r['allowed_roles'], 'text').trim().toLowerCase();
     var allowed = [];
     if (!rolesStr || rolesStr === 'all' || rolesStr === '*') {
@@ -3467,9 +3472,11 @@ function gasExecutePointsCommand(spreadsheetInput, arg1, arg2) {
           'monthly_base_points': Math.max(0, Number(r.monthlyBasePoints) || 0),
           'time_earning_enabled': Boolean(r.timeEarningEnabled),
           'minutes_per_point': Math.max(1, Number(r.minutesPerPoint) || 30),
-          'eligible_time_mode': r.eligibleTimeMode || 'all',
+          'eligible_time_mode': r.eligibleTimeMode || 'selected_categories',
           'positive_grace_months': Math.max(0, Math.floor(Number(r.positiveGraceMonths !== undefined ? r.positiveGraceMonths : 1))),
           'negative_carryover': r.negativeCarryover !== false,
+          'manual_awards_enabled': r.manualAwardsEnabled !== false,
+          'manual_deductions_enabled': r.manualDeductionsEnabled !== false,
           'active': r.active !== false,
           'updated_at_utc': nowIso
         };
@@ -3574,16 +3581,52 @@ function gasExecutePointsCommand(spreadsheetInput, arg1, arg2) {
         return { ok: false, success: false, code: 'PERIOD_CLOSED', error: 'Період ' + mk + ' закрито. Зміни заборонено — скористайтесь корекцією в поточному періоді.' };
       }
 
+      var prof = bundle.pointsProfiles.filter(function(p) { return p.employeeId === empId; })[0];
+      var roleId = (prof && prof.pointsRole === 'manager') ? 'manager' : 'performer';
+      var roleCfg = bundle.pointsRoles.filter(function(r) { return r.roleId === roleId; })[0];
+      var grace = roleCfg ? roleCfg.positiveGraceMonths : 1;
+
+      if ((prof && prof.pointsEnabled === false) || (roleCfg && roleCfg.active === false)) {
+        return { ok: false, success: false, code: 'POINTS_DISABLED', error: 'Систему балів вимкнено для цього співробітника або ролі.' };
+      }
+      if (opType === 'manual_award' && roleCfg && roleCfg.manualAwardsEnabled === false) {
+        return { ok: false, success: false, code: 'OPERATION_DISABLED', error: 'Ручні нарахування балів вимкнено для ролі «' + (roleCfg.name || roleId) + '».' };
+      }
+      if (opType === 'manual_deduction' && roleCfg && roleCfg.manualDeductionsEnabled === false) {
+        return { ok: false, success: false, code: 'OPERATION_DISABLED', error: 'Ручні списання балів вимкнено для ролі «' + (roleCfg.name || roleId) + '».' };
+      }
+
+      if (opType === 'manual_deduction') {
+        var normCmt = comment.toLowerCase();
+        var segIdIn = String(cmd.segmentId || '').trim();
+        var revSet = {};
+        bundle.pointsTransactions.forEach(function(t) {
+          if (t.operationType === 'reversal' && t.reversalOfTransactionId) {
+            revSet[t.reversalOfTransactionId] = true;
+          }
+        });
+        var dupTx = bundle.pointsTransactions.filter(function(t) {
+          if (revSet[t.id]) return false;
+          if (t.employeeId !== empId || t.operationType !== 'manual_deduction' || t.reasonId !== reasonId) return false;
+          if (segIdIn && t.segmentId && segIdIn === t.segmentId) return true;
+          if (normCmt && String(t.comment || '').trim().toLowerCase() === normCmt && t.monthKey === mk) return true;
+          return false;
+        })[0];
+        if (dupTx) {
+          return {
+            ok: false,
+            success: false,
+            code: 'DUPLICATE_PENALTY',
+            error: 'Повторне списання за ту саму причину та інцидент («' + (dupTx.reasonSnapshot || reasonId) + '») заблоковано.'
+          };
+        }
+      }
+
       var delta = 0;
       if (opType === 'manual_award') delta = Math.max(1, Math.round(Number(cmd.amount) || 0));
       else if (opType === 'manual_deduction') delta = -Math.max(1, Math.round(Number(cmd.amount) || 0));
       else if (opType === 'neutral_self_report') delta = 0;
       else return { ok: false, success: false, code: 'VALIDATION_ERROR', error: 'Невідомий тип операції.' };
-
-      var prof = bundle.pointsProfiles.filter(function(p) { return p.employeeId === empId; })[0];
-      var roleId = (prof && prof.pointsRole === 'manager') ? 'manager' : 'performer';
-      var roleCfg = bundle.pointsRoles.filter(function(r) { return r.roleId === roleId; })[0];
-      var grace = roleCfg ? roleCfg.positiveGraceMonths : 1;
 
       var newTx = {
         id: 'ptx-' + Date.now() + '-' + Math.floor(Math.random() * 10000),
@@ -3665,19 +3708,41 @@ function gasExecutePointsCommand(spreadsheetInput, arg1, arg2) {
       if (cmdType === 'close_period') {
         var cpEmpId = String(cmd.employeeId || '').trim();
         var cpMk = String(cmd.monthKey || '').trim();
-        if (!cpEmpId || !cpMk) {
-          return { ok: false, success: false, code: 'VALIDATION_ERROR', error: 'Вкажіть співробітника та місяць періоду.' };
+        if (!cpEmpId || !cpMk || !/^\d{4}-\d{2}$/.test(cpMk)) {
+          return { ok: false, success: false, code: 'VALIDATION_ERROR', error: 'Вкажіть співробітника та коректний місяць періоду (YYYY-MM).' };
         }
+        var alreadyClosedPeriod = bundle.pointsPeriods.filter(function(p) {
+          return p.employeeId === cpEmpId && p.monthKey === cpMk && p.status === 'closed';
+        })[0];
+        if (alreadyClosedPeriod) {
+          return { ok: false, success: false, code: 'PERIOD_ALREADY_CLOSED', error: 'Період ' + cpMk + ' уже закрито.' };
+        }
+        var monthTxs = bundle.pointsTransactions.filter(function(t) {
+          return t.employeeId === cpEmpId && t.monthKey === cpMk;
+        });
+        var srvBaseAlloc = monthTxs
+          .filter(function(t) { return t.operationType === 'monthly_allocation'; })
+          .reduce(function(s, t) { return s + Math.max(0, Number(t.pointsDelta) || 0); }, 0);
+        var srvEarned = monthTxs
+          .filter(function(t) { return t.operationType === 'time_earning' || t.operationType === 'manual_award'; })
+          .reduce(function(s, t) { return s + Math.max(0, Number(t.pointsDelta) || 0); }, 0);
+        var srvDeducted = monthTxs
+          .filter(function(t) { return t.operationType === 'manual_deduction'; })
+          .reduce(function(s, t) { return s + Math.abs(Number(t.pointsDelta) || 0); }, 0);
+        var srvSpent = monthTxs
+          .filter(function(t) { return t.operationType === 'reward_spend'; })
+          .reduce(function(s, t) { return s + Math.abs(Number(t.pointsDelta) || 0); }, 0);
+
         var closedPeriodRow = {
           'period_id': 'period-' + cpEmpId + '-' + cpMk,
           'employee_id': cpEmpId,
           'month_key': cpMk,
-          'base_allocation': Number(cmd.baseAllocation) || 0,
-          'debt_carried_in': Number(cmd.debtCarriedIn) || 0,
-          'earned_points': Number(cmd.earnedPoints) || 0,
-          'deducted_points': Number(cmd.deductedPoints) || 0,
-          'spent_points': Number(cmd.spentPoints) || 0,
-          'expired_points': Number(cmd.expiredPoints) || 0,
+          'base_allocation': srvBaseAlloc,
+          'debt_carried_in': Math.max(0, Number(cmd.debtCarriedIn) || 0),
+          'earned_points': srvEarned,
+          'deducted_points': srvDeducted,
+          'spent_points': srvSpent,
+          'expired_points': Math.max(0, Number(cmd.expiredPoints) || 0),
           'status': 'closed',
           'closed_at_utc': nowIso,
           'command_id': String(cmd.commandId || ('close-' + cpEmpId + '-' + cpMk))
@@ -3685,7 +3750,7 @@ function gasExecutePointsCommand(spreadsheetInput, arg1, arg2) {
         var upClose = upsertCanonicalRows(perSh.sheet, 'period_id', [closedPeriodRow], function(r) { return r; }, ['period_id', 'employee_id', 'month_key']);
         if (!upClose.ok) return upClose;
         appendChangeLogServer_(ss, 'points_period', closedPeriodRow.period_id, 'close', null, closedPeriodRow, 'Закриття періоду ' + cpMk + ' (' + authRes.email + ')', closedPeriodRow.command_id);
-        return { ok: true, success: true, message: 'Період ' + cpMk + ' закрито.' };
+        return { ok: true, success: true, period: closedPeriodRow, message: 'Період ' + cpMk + ' закрито.' };
       }
 
       var empResAll = readEmployeesResult(ss, null);
@@ -3742,13 +3807,14 @@ function gasExecutePointsCommand(spreadsheetInput, arg1, arg2) {
           if (profT && profT.pointsEnabled === false) continue;
           var rIdT = (profT && profT.pointsRole === 'manager') ? 'manager' : 'performer';
           var rCfgT = bundle.pointsRoles.filter(function(r) { return r.roleId === rIdT; })[0];
+          if (rCfgT && rCfgT.active === false) continue;
           var timeEnabled = (profT && profT.timeEarningOverride !== null && profT.timeEarningOverride !== undefined)
             ? Boolean(profT.timeEarningOverride)
             : (rCfgT ? Boolean(rCfgT.timeEarningEnabled) : rIdT === 'manager');
           var mpp = (profT && profT.minutesPerPointOverride && profT.minutesPerPointOverride > 0)
             ? Number(profT.minutesPerPointOverride)
             : (rCfgT && rCfgT.minutesPerPoint > 0 ? Number(rCfgT.minutesPerPoint) : 30);
-          var eligMode = rCfgT ? rCfgT.eligibleTimeMode : 'all';
+          var eligMode = rCfgT ? rCfgT.eligibleTimeMode : 'selected_categories';
           var graceT = rCfgT ? rCfgT.positiveGraceMonths : 1;
 
           var secsByMk = {};
@@ -3872,6 +3938,9 @@ function gasExecutePointsCommand(spreadsheetInput, arg1, arg2) {
         var cProf = bundle.pointsProfiles.filter(function(p) { return p.employeeId === cEmpId; })[0];
         var cRoleId = (cProf && cProf.pointsRole === 'manager') ? 'manager' : 'performer';
         var cRoleCfg = bundle.pointsRoles.filter(function(r) { return r.roleId === cRoleId; })[0];
+        if ((cProf && cProf.pointsEnabled === false) || (cRoleCfg && cRoleCfg.active === false)) {
+          return { ok: false, success: false, code: 'POINTS_DISABLED', error: 'Систему балів вимкнено для цього співробітника або ролі.' };
+        }
 
         var bRules = bundle.bonusEligibility.filter(function(r) { return r.bonusId === cBonusId; });
         var matchedRule =
@@ -3967,8 +4036,17 @@ function gasExecutePointsCommand(spreadsheetInput, arg1, arg2) {
         if (!targetClaim) {
           return { ok: false, success: false, code: 'NOT_FOUND', error: 'Запит на бонус не знайдено.' };
         }
+        if (nextSt !== 'approved' && nextSt !== 'fulfilled' && nextSt !== 'cancelled') {
+          return { ok: false, success: false, code: 'INVALID_STATUS', error: 'Неприпустимий цільовий статус запиту.' };
+        }
         if (targetClaim.status === 'cancelled') {
           return { ok: false, success: false, code: 'INVALID_STATUS', error: 'Запит уже скасовано.' };
+        }
+        if (targetClaim.status === 'fulfilled' && nextSt !== 'cancelled') {
+          return { ok: false, success: false, code: 'INVALID_STATUS', error: 'Запит уже виконано.' };
+        }
+        if (nextSt === 'approved' && targetClaim.status !== 'requested') {
+          return { ok: false, success: false, code: 'INVALID_STATUS', error: 'Погодити можна лише запит у статусі очікування.' };
         }
         if (nextSt === 'cancelled') {
           var refundCmdId = 'refund_claim:' + targetClaim.id;
@@ -4008,6 +4086,10 @@ function gasExecutePointsCommand(spreadsheetInput, arg1, arg2) {
         }
         if (nextSt === 'fulfilled') {
           updateClaimRow['дата_отримання_utc'] = nowIso;
+          if (!targetClaim.approvedAtUtc) {
+            updateClaimRow['approved_by_employee_id'] = targetClaim.approvedByEmployeeId || authRes.email;
+            updateClaimRow['approved_at_utc'] = nowIso;
+          }
         }
         var upClaimSt = upsertCanonicalRows(claimsSh.sheet, 'claim_id', [updateClaimRow], function(r) { return r; }, ['claim_id', 'bonus_id']);
         if (!upClaimSt.ok) return upClaimSt;

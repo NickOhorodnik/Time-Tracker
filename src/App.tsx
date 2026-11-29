@@ -41,6 +41,7 @@ import {
   createBonusClaimTransactionAndRecord,
   createDefaultPointsRoles,
   createMonthlyAllocationIfNeeded,
+  detectDuplicateIncident,
   getKyivDateParts,
   resolveBonusOfferForEmployee,
   resolveEffectiveEmployeePointsConfig,
@@ -1013,6 +1014,16 @@ export default function App() {
       latestStateRef.current.pointsRoles,
       latestStateRef.current.pointsProfiles
     );
+    if (!eff.pointsEnabled) {
+      return { success: false, error: 'Систему балів вимкнено для цього співробітника або ролі.' };
+    }
+    if (params.operationType === 'manual_award' && !eff.manualAwardsEnabled) {
+      return { success: false, error: `Ручні нарахування вимкнено для ролі «${eff.roleName}».` };
+    }
+    if (params.operationType === 'manual_deduction' && !eff.manualDeductionsEnabled) {
+      return { success: false, error: `Ручні списання вимкнено для ролі «${eff.roleName}».` };
+    }
+
     const built = buildManualAdjustmentTransaction({
       employeeId: params.employeeId,
       operationType: params.operationType,
@@ -1030,6 +1041,25 @@ export default function App() {
     });
     if (!built.ok) {
       return { success: false, error: built.error };
+    }
+    if (params.operationType === 'manual_deduction') {
+      const dup = detectDuplicateIncident(
+        {
+          employeeId: params.employeeId,
+          operationType: 'manual_deduction',
+          reasonId: params.reasonId,
+          comment: params.comment,
+          segmentId: params.segmentId,
+          monthKey: built.transaction.monthKey,
+        },
+        latestStateRef.current.pointsTransactions
+      );
+      if (dup) {
+        return {
+          success: false,
+          error: `Повторне списання за ту саму причину та інцидент («${dup.reasonSnapshot}») заблоковано.`,
+        };
+      }
     }
     const isClosed = latestStateRef.current.pointsPeriods.some(
       (p) => p.employeeId === params.employeeId && p.monthKey === built.transaction.monthKey && p.status === 'closed'
@@ -1419,6 +1449,9 @@ export default function App() {
       latestStateRef.current.pointsRoles,
       latestStateRef.current.pointsProfiles
     );
+    if (!eff.pointsEnabled) {
+      return { success: false, error: 'Систему балів вимкнено для цього співробітника або ролі.' };
+    }
     const state = computeEmployeePointsState(
       params.employeeId,
       eff,

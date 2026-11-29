@@ -471,6 +471,39 @@ runTest('P03: Kyiv DST, leap year & Dec->Jan 1-month grace expiry + FIFO spend +
   const stateMar = engine.computeEmployeePointsState('emp-p', perfCfg, txs, '2026-03-10T12:00:00Z');
   assert.strictEqual(stateMar.availablePoints, 60);
   assert.strictEqual(stateMar.expiredPointsTotal, 20);
+
+  // Linked refund pointing to a spend tx with no consumed lots (e.g. debt-backed spend) must NOT invent unexpired free points
+  const unbackedRefundTxs = [
+    {
+      id: 'tx-spend-debt',
+      employeeId: 'emp-p',
+      operationType: 'reward_spend',
+      pointsDelta: -20,
+      reasonId: 'bonus:b1',
+      reasonSnapshot: 'Бонус у борг',
+      comment: 'Spend debt',
+      occurredAtUtc: '2026-04-01T10:00:00Z',
+      createdAtUtc: '2026-04-01T10:00:00Z',
+      commandId: 'c5',
+      monthKey: '2026-04',
+    },
+    {
+      id: 'tx-refund-debt',
+      employeeId: 'emp-p',
+      operationType: 'reward_refund',
+      pointsDelta: 20,
+      reasonId: 'bonus:b1',
+      reasonSnapshot: 'Refund debt',
+      comment: 'Cancel debt spend',
+      occurredAtUtc: '2026-04-02T10:00:00Z',
+      createdAtUtc: '2026-04-02T10:00:00Z',
+      commandId: 'c6',
+      reversalOfTransactionId: 'tx-spend-debt',
+      monthKey: '2026-04',
+    },
+  ];
+  const stateDebtRefund = engine.computeEmployeePointsState('emp-p', perfCfg, unbackedRefundTxs, '2026-04-05T10:00:00Z');
+  assert.strictEqual(stateDebtRefund.availablePoints, 0);
 });
 
 runTest('P04: Debt carryover offsets future positive credits & reason snapshot remains immutable', () => {
@@ -565,7 +598,7 @@ runTest('P05: Bonus eligibility precedence (employee > role > all) + price 0 ove
   assert.strictEqual(mgrOffer.remainingQuantity, 0);
 });
 
-runTest('P06: canonicalSheetsAdapter round-trip preserves numeric 0 overrides & claim columns', () => {
+runTest('P06: canonicalSheetsAdapter round-trip preserves numeric 0 overrides, default eligibleTimeMode & manual flags', () => {
   const normalizedProfiles = adapter.normalizeLoadedPointsProfiles([
     { employeeId: 'e1', pointsRole: 'manager', monthlyBaseOverride: 0, timeEarningOverride: false, minutesPerPointOverride: 15, pointsEnabled: true },
     { employeeId: 'e2', pointsRole: 'performer', monthlyBaseOverride: null, timeEarningOverride: null, minutesPerPointOverride: null, pointsEnabled: true },
@@ -573,6 +606,24 @@ runTest('P06: canonicalSheetsAdapter round-trip preserves numeric 0 overrides & 
   assert.strictEqual(normalizedProfiles[0].monthlyBaseOverride, 0);
   assert.strictEqual(normalizedProfiles[0].timeEarningOverride, false);
   assert.strictEqual(normalizedProfiles[1].monthlyBaseOverride, null);
+
+  const defaultRoles = engine.createDefaultPointsRoles();
+  const mgrDefault = defaultRoles.find((r) => r.roleId === 'manager');
+  assert.strictEqual(mgrDefault.eligibleTimeMode, 'selected_categories');
+
+  const normalizedRoles = adapter.normalizeLoadedPointsRoles([
+    { role_id: 'manager', назва: 'Керівник', eligible_time_mode: '', manual_awards_enabled: false, manual_deductions_enabled: true },
+    { role_id: 'performer', назва: 'Виконавець', eligible_time_mode: 'all' },
+  ]);
+  assert.strictEqual(normalizedRoles[0].eligibleTimeMode, 'selected_categories');
+  assert.strictEqual(normalizedRoles[0].manualAwardsEnabled, false);
+  assert.strictEqual(normalizedRoles[0].manualDeductionsEnabled, true);
+  assert.strictEqual(normalizedRoles[1].eligibleTimeMode, 'all');
+
+  const rowOut = adapter.toCanonicalPointsRoleRow(normalizedRoles[0]);
+  assert.strictEqual(rowOut.manual_awards_enabled, false);
+  assert.strictEqual(rowOut.manual_deductions_enabled, true);
+  assert.strictEqual(rowOut.eligible_time_mode, 'selected_categories');
 });
 
 /* ============================================================================
@@ -732,6 +783,157 @@ runTest('G05: Older spreadsheet without new 6 points tabs loads safely and fails
   });
   assert.strictEqual(writeRes.ok, false);
   assert.strictEqual(writeRes.code, 'SCHEMA_COMPATIBILITY_BLOCKED');
+});
+
+runTest('G06: Duplicate penalties blocked, disabled role operations/profiles fail closed, claim transitions & close_period hardened', () => {
+  const ss = createPointsMockSpreadsheet({ id: 'sheet-guard', ownerEmail: 'owner@example.com' });
+  const sandbox = createPointsGasSandbox({
+    spreadsheets: [ss],
+    scriptProperties: { BOUND_SPREADSHEET_ID: 'sheet-guard', BOUND_SPREADSHEET_NAME: 'Guard Team' },
+    activeUserEmail: 'owner@example.com',
+  });
+
+  // 1. Duplicate penalty blocking on manual_deduction (same employee, reasonId, month/comment)
+  const firstDed = sandbox.gasExecutePointsCommand('sheet-guard', {
+    type: 'manual_adjustment',
+    employeeId: 'emp-perf-1',
+    operationType: 'manual_deduction',
+    amount: 5,
+    reasonId: 'reason-miss',
+    reasonSnapshot: 'Пропущена помилка',
+    comment: 'Баг у хедері на головній',
+    commandId: 'cmd-ded-1',
+  });
+  assert.strictEqual(firstDed.ok, true);
+
+  const dupDed = sandbox.gasExecutePointsCommand('sheet-guard', {
+    type: 'manual_adjustment',
+    employeeId: 'emp-perf-1',
+    operationType: 'manual_deduction',
+    amount: 5,
+    reasonId: 'reason-miss',
+    reasonSnapshot: 'Пропущена помилка',
+    comment: 'баг у хедері на головній',
+    commandId: 'cmd-ded-2',
+  });
+  assert.strictEqual(dupDed.ok, false);
+  assert.strictEqual(dupDed.code, 'DUPLICATE_PENALTY');
+
+  // Reversing original deduction allows logging a non-duplicate later
+  const revDed = sandbox.gasExecutePointsCommand('sheet-guard', {
+    type: 'reverse_transaction',
+    transactionId: firstDed.transaction.id,
+    comment: 'Сторно для тесту',
+    commandId: 'cmd-rev-ded-1',
+  });
+  assert.strictEqual(revDed.ok, true);
+
+  const reDed = sandbox.gasExecutePointsCommand('sheet-guard', {
+    type: 'manual_adjustment',
+    employeeId: 'emp-perf-1',
+    operationType: 'manual_deduction',
+    amount: 5,
+    reasonId: 'reason-miss',
+    reasonSnapshot: 'Пропущена помилка',
+    comment: 'Баг у хедері на головній',
+    commandId: 'cmd-ded-3',
+  });
+  assert.strictEqual(reDed.ok, true);
+
+  // 2. Grant points + test claim transition validation (requested -> fulfilled backfills approval, fulfilled -> approved blocked)
+  const award = sandbox.gasExecutePointsCommand('sheet-guard', {
+    type: 'manual_adjustment',
+    employeeId: 'emp-mgr-1',
+    operationType: 'manual_award',
+    amount: 100,
+    reasonId: 'reason-clean',
+    reasonSnapshot: 'Чиста робота без правок',
+    comment: 'Тест нагорода',
+    commandId: 'cmd-award-mgr',
+  });
+  assert.strictEqual(award.ok, true);
+
+  const claimDayOff = sandbox.gasExecutePointsCommand('sheet-guard', {
+    type: 'claim_bonus',
+    employeeId: 'emp-mgr-1',
+    bonusId: 'bon-dayoff', // requires_approval = true, price_override = 50
+    quantity: 1,
+    commandId: 'cmd-claim-mgr-1',
+  });
+  assert.strictEqual(claimDayOff.ok, true);
+  assert.strictEqual(claimDayOff.claim.статус, 'requested');
+
+  const fulfillRes = sandbox.gasExecutePointsCommand('sheet-guard', {
+    type: 'transition_claim',
+    claimId: claimDayOff.claim.claim_id,
+    nextStatus: 'fulfilled',
+    commandId: 'cmd-tr-1',
+  });
+  assert.strictEqual(fulfillRes.ok, true);
+
+  const invalidApproveAfterFulfill = sandbox.gasExecutePointsCommand('sheet-guard', {
+    type: 'transition_claim',
+    claimId: claimDayOff.claim.claim_id,
+    nextStatus: 'approved',
+    commandId: 'cmd-tr-2',
+  });
+  assert.strictEqual(invalidApproveAfterFulfill.ok, false);
+  assert.strictEqual(invalidApproveAfterFulfill.code, 'INVALID_STATUS');
+
+  // 3. Disable points for emp-perf-1 -> manual adjustment and bonus claim fail with POINTS_DISABLED
+  const saveProfRes = sandbox.gasExecutePointsCommand('sheet-guard', {
+    type: 'save_profiles',
+    profiles: [
+      { employeeId: 'emp-mgr-1', pointsRole: 'manager', monthlyBaseOverride: null, timeEarningOverride: null, minutesPerPointOverride: null, pointsEnabled: true },
+      { employeeId: 'emp-perf-1', pointsRole: 'performer', monthlyBaseOverride: null, timeEarningOverride: null, minutesPerPointOverride: null, pointsEnabled: false },
+    ],
+    commandId: 'cmd-prof-dis',
+  });
+  assert.strictEqual(saveProfRes.ok, true);
+
+  const blockedAdj = sandbox.gasExecutePointsCommand('sheet-guard', {
+    type: 'manual_adjustment',
+    employeeId: 'emp-perf-1',
+    operationType: 'manual_award',
+    amount: 10,
+    reasonId: 'reason-clean',
+    reasonSnapshot: 'Чиста робота без правок',
+    comment: 'Має бути заблоковано',
+    commandId: 'cmd-blocked-adj',
+  });
+  assert.strictEqual(blockedAdj.ok, false);
+  assert.strictEqual(blockedAdj.code, 'POINTS_DISABLED');
+
+  const blockedClaim = sandbox.gasExecutePointsCommand('sheet-guard', {
+    type: 'claim_bonus',
+    employeeId: 'emp-perf-1',
+    bonusId: 'bon-coffee',
+    quantity: 1,
+    commandId: 'cmd-blocked-claim',
+  });
+  assert.strictEqual(blockedClaim.ok, false);
+  assert.strictEqual(blockedClaim.code, 'POINTS_DISABLED');
+
+  // 4. Authoritative server close_period ignores forged client totals and rejects double close
+  const curMk = '2026-11';
+  const forgedPeriodClose = sandbox.gasExecutePointsCommand('sheet-guard', {
+    type: 'close_period',
+    employeeId: 'emp-mgr-1',
+    monthKey: curMk,
+    earnedPoints: 999999,
+    commandId: 'cmd-close-1',
+  });
+  assert.strictEqual(forgedPeriodClose.ok, true);
+  assert.notStrictEqual(forgedPeriodClose.period.earned_points, 999999);
+
+  const doubleClose = sandbox.gasExecutePointsCommand('sheet-guard', {
+    type: 'close_period',
+    employeeId: 'emp-mgr-1',
+    monthKey: curMk,
+    commandId: 'cmd-close-2',
+  });
+  assert.strictEqual(doubleClose.ok, false);
+  assert.strictEqual(doubleClose.code, 'PERIOD_ALREADY_CLOSED');
 });
 
 // Clean up temporary directory
