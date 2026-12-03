@@ -431,6 +431,15 @@ export const api = {
         res.imageDiagnostics
       );
 
+      const hasServerPointsPayload =
+        Boolean(res.pointsAudit) ||
+        Array.isArray(res.pointsReasons) ||
+        Array.isArray(res.pointsRoles) ||
+        Array.isArray(res.pointsProfiles) ||
+        Array.isArray(res.pointsTransactions) ||
+        Array.isArray(res.pointsPeriods) ||
+        Array.isArray(res.bonusEligibility);
+
       const pointsRolesRaw = normalizeLoadedPointsRoles(res.pointsRoles);
       const pointsRoles = pointsRolesRaw.length > 0 ? pointsRolesRaw : createDefaultPointsRoles();
       const pointsProfiles = normalizeLoadedPointsProfiles(res.pointsProfiles);
@@ -459,7 +468,11 @@ export const api = {
         pointsTransactions,
         pointsPeriods,
         bonusEligibility,
-        pointsAudit: res.pointsAudit || { schemaReady: true, missingSheets: [], blockedSheets: [] },
+        pointsAudit: res.pointsAudit || (
+          hasServerPointsPayload
+            ? { schemaReady: true, missingSheets: [], blockedSheets: [] }
+            : { schemaReady: false, missingSheets: [], blockedSheets: [], gasBundleMissing: true }
+        ),
         settings: {
           ...(res.settings || {}),
           stages: hydratedStages,

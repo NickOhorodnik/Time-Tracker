@@ -60,20 +60,12 @@ async function startServer() {
     const rpcArgs = Array.isArray(args) ? args : [];
     const payload = { method, args: rpcArgs, spreadsheetInput: String(spreadsheetInput || '') };
     try {
-      let upstream;
-      if (GAS_READ_METHODS.has(method)) {
-        target.searchParams.set('method', method);
-        target.searchParams.set('spreadsheetInput', payload.spreadsheetInput);
-        target.searchParams.set('args', JSON.stringify(rpcArgs));
-        upstream = await fetch(target, { method: 'GET', redirect: 'follow' });
-      } else {
-        upstream = await fetch(target, {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify(payload),
-          redirect: 'follow',
-        });
-      }
+      let upstream = await fetch(target, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(payload),
+        redirect: 'follow',
+      });
       const text = await upstream.text();
       let data;
       try {

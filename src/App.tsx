@@ -2022,6 +2022,7 @@ export default function App() {
           {currentTab === 'points-reasons' && (
             <PointsReasonsView
               reasons={pointsReasons}
+              pointsAudit={pointsAudit}
               isReadOnly={isReadOnly}
               onSaveReasons={handleSavePointsReasons}
             />

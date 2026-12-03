@@ -41,6 +41,7 @@ import {
   POINTS_ROLE_LABELS,
   resolveEffectiveEmployeePointsConfig,
 } from '../utils/pointsEngine';
+import { normalizePointsReasonOperationType } from '../utils/canonicalSheetsAdapter';
 
 interface PointsTeamViewProps {
   employees: Employee[];
@@ -166,9 +167,12 @@ export const PointsTeamView: React.FC<PointsTeamViewProps> = ({
     return pointsReasons
       .filter(
         (r) =>
-          r.active &&
-          r.operationType === operationType &&
-          (r.allowedRoles.length === 0 || r.allowedRoles.includes(effectiveConfig.pointsRole))
+          r.id !== OTHER_REASON_ID &&
+          r.active !== false &&
+          normalizePointsReasonOperationType(r.operationType) === operationType &&
+          (!Array.isArray(r.allowedRoles) ||
+            r.allowedRoles.length === 0 ||
+            r.allowedRoles.includes(effectiveConfig.pointsRole))
       )
       .sort((a, b) => a.sortOrder - b.sortOrder);
   }, [pointsReasons, operationType, effectiveConfig]);
@@ -182,7 +186,7 @@ export const PointsTeamView: React.FC<PointsTeamViewProps> = ({
       setReasonId(OTHER_REASON_ID);
       setAmount(operationType === 'neutral_self_report' ? 0 : 1);
     }
-  }, [operationType, selectedEmployeeId, filteredReasons.length]);
+  }, [operationType, selectedEmployeeId, filteredReasons]);
 
   const handleSelectReason = (nextId: string) => {
     setReasonId(nextId);
@@ -468,18 +472,31 @@ export const PointsTeamView: React.FC<PointsTeamViewProps> = ({
           </div>
         </div>
       ) : syncState.runtimeMode === 'gas_hosted' && (
-        <div className="bg-amber-500/10 border border-amber-500/30 rounded-2xl p-4 flex items-start gap-3 text-xs">
-          <ShieldAlert className="w-4 h-4 text-amber-400 shrink-0 mt-0.5" />
+        <div className="bg-emerald-500/10 border border-emerald-500/30 rounded-2xl p-4 flex items-start gap-3 text-xs">
+          <ShieldAlert className="w-4 h-4 text-emerald-400 shrink-0 mt-0.5" />
           <div className="space-y-1 text-gray-2">
-            <div className="font-semibold text-amber-300">
-              Серверний захист запису у Google Apps Script (fail-closed)
+            <div className="font-semibold text-emerald-300">
+              Публічний режим запису активний (GAS v13+)
             </div>
             <p className="leading-relaxed">
-              Привілейовані мутації балів перевіряються на сервері Apps Script за підтвердженим Google-обліковцем
-              власника/редактора таблиці. Призначена роль «Керівник» у таблиці визначає лише правила нарахування балів і
-              не надає прав адміністратора. За анонімного веб-розгортання («Усі» / проксі) сервер заблокує запис із
-              помилкою авторизації, не приймаючи підроблений ID виконавця з клієнта.
+              Сервер Apps Script налаштовано на прийняття анонімних ручних операцій (нарахування, списання, самозвіт)
+              для дозволеної таблиці (POINTS_ANONYMOUS_SPREADSHEET_ID). Адміністративні та конфігураційні команди
+              залишаються захищеними для власника/редактора таблиці.
             </p>
+          </div>
+        </div>
+      )}
+
+      {pointsAudit && !pointsAudit.schemaReady && pointsAudit.gasBundleMissing && (
+        <div role="alert" className="bg-danger/10 border border-danger/30 rounded-2xl p-4 flex items-start gap-3 text-xs text-danger">
+          <FileWarning className="w-4 h-4 shrink-0 mt-0.5" />
+          <div>
+            Підключене розгортання Google Apps Script повернуло дані без модуля балів (у відповіді{' '}
+            <code className="text-fg">gasLoadAllData</code> відсутні <code className="text-fg">pointsReasons</code> та{' '}
+            <code className="text-fg">pointsAudit</code>). Оновіть файл <code className="text-fg">gas/Code.gs</code> у
+            вашому проєкті Apps Script (функції <code className="text-fg">gasLoadAllData</code>,{' '}
+            <code className="text-fg">readPointsAndRewardsBundleServer_</code>,{' '}
+            <code className="text-fg">gasExecutePointsCommand</code>) та створіть нову версію вебпрограми.
           </div>
         </div>
       )}

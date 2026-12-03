@@ -2,6 +2,7 @@ import React, { useMemo, useState } from 'react';
 import {
   CheckCircle2,
   Edit3,
+  FileWarning,
   ListChecks,
   Plus,
   Power,
@@ -9,11 +10,12 @@ import {
   AlertTriangle,
   Info,
 } from 'lucide-react';
-import { PointsReason, PointsReasonOperationType, PointsRoleId } from '../types';
+import { PointsAuditSummary, PointsReason, PointsReasonOperationType, PointsRoleId } from '../types';
 import { POINTS_OPERATION_LABELS, POINTS_ROLE_LABELS } from '../utils/pointsEngine';
 
 interface PointsReasonsViewProps {
   reasons: PointsReason[];
+  pointsAudit?: PointsAuditSummary | null;
   isReadOnly?: boolean;
   onSaveReasons: (nextReasons: PointsReason[]) => Promise<{ success: boolean; error?: string; message?: string }>;
 }
@@ -26,6 +28,7 @@ const GROUPS: { type: PointsReasonOperationType; title: string; badgeClass: stri
 
 export const PointsReasonsView: React.FC<PointsReasonsViewProps> = ({
   reasons,
+  pointsAudit = null,
   isReadOnly = false,
   onSaveReasons,
 }) => {
@@ -150,6 +153,30 @@ export const PointsReasonsView: React.FC<PointsReasonsViewProps> = ({
           Налаштовуйте причини для нарахувань, списань і самозвітів (0 б.) з ролями доступу та балами за замовчуванням.
         </p>
       </div>
+
+      {pointsAudit && !pointsAudit.schemaReady && pointsAudit.gasBundleMissing && (
+        <div role="alert" className="bg-danger/10 border border-danger/30 rounded-2xl p-4 flex items-start gap-3 text-xs text-danger">
+          <FileWarning className="w-4 h-4 shrink-0 mt-0.5" />
+          <div>
+            Підключене розгортання Google Apps Script повернуло дані без модуля балів (у відповіді{' '}
+            <code className="text-fg">gasLoadAllData</code> відсутні <code className="text-fg">pointsReasons</code> та{' '}
+            <code className="text-fg">pointsAudit</code>). Оновіть файл <code className="text-fg">gas/Code.gs</code> у
+            вашому проєкті Apps Script (функції <code className="text-fg">gasLoadAllData</code>,{' '}
+            <code className="text-fg">readPointsAndRewardsBundleServer_</code>,{' '}
+            <code className="text-fg">gasExecutePointsCommand</code>) та створіть нову версію вебпрограми.
+          </div>
+        </div>
+      )}
+
+      {pointsAudit && !pointsAudit.schemaReady && pointsAudit.missingSheets.length > 0 && (
+        <div role="alert" className="bg-danger/10 border border-danger/30 rounded-2xl p-4 flex items-start gap-3 text-xs text-danger">
+          <FileWarning className="w-4 h-4 shrink-0 mt-0.5" />
+          <div>
+            У підключеній Google Таблиці відсутні аркуші системи балів: {pointsAudit.missingSheets.join(', ')}. Перевірте
+            точну назву вкладки <code className="text-fg">Причини балів</code> у Google Таблиці.
+          </div>
+        </div>
+      )}
 
       <div className="bg-bg-1 border border-border-default rounded-2xl p-4 flex items-start gap-3 text-xs text-gray-2">
         <Info className="w-4 h-4 text-accent shrink-0 mt-0.5" />

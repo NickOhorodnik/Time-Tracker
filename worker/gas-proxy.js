@@ -361,20 +361,12 @@ export default {
     const args = Array.isArray(payload.args) ? payload.args : [];
     const spreadsheetInput = String(payload.spreadsheetInput || '');
     try {
-      let upstream;
-      if (GAS_READ_METHODS.has(method)) {
-        target.searchParams.set('method', method);
-        target.searchParams.set('spreadsheetInput', spreadsheetInput);
-        target.searchParams.set('args', JSON.stringify(args));
-        upstream = await fetch(target.toString(), { method: 'GET', redirect: 'follow' });
-      } else {
-        upstream = await fetch(target.toString(), {
-          method: 'POST',
-          headers: { 'content-type': 'application/json', accept: 'application/json' },
-          body: JSON.stringify({ method, args, spreadsheetInput }),
-          redirect: 'follow',
-        });
-      }
+      let upstream = await fetch(target.toString(), {
+        method: 'POST',
+        headers: { 'content-type': 'application/json', accept: 'application/json' },
+        body: JSON.stringify({ method, args, spreadsheetInput }),
+        redirect: 'follow',
+      });
       const text = await upstream.text();
       let data;
       try {

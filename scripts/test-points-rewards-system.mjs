@@ -630,10 +630,11 @@ runTest('P06: canonicalSheetsAdapter round-trip preserves numeric 0 overrides, d
  * 2. GAS Server Security, Isolation & E2E Command Tests
  * ========================================================================== */
 
-runTest('G01: Anonymous Web App caller fails closed with AUTH_REQUIRED_PRIVILEGED_MUTATION', () => {
+runTest('G01: Fail closed on anonymous manual_adjustment when POINTS_ANONYMOUS_SPREADSHEET_ID is unset (even with BOUND_SPREADSHEET_ID)', () => {
   const ss = createPointsMockSpreadsheet({ id: 'sheet-a', ownerEmail: 'owner@example.com' });
   const sandbox = createPointsGasSandbox({
     spreadsheets: [ss],
+    activeSpreadsheet: ss,
     scriptProperties: { BOUND_SPREADSHEET_ID: 'sheet-a', BOUND_SPREADSHEET_NAME: 'Team A' },
     activeUserEmail: '', // anonymous proxy / anyone deployment
   });
@@ -645,11 +646,12 @@ runTest('G01: Anonymous Web App caller fails closed with AUTH_REQUIRED_PRIVILEGE
     amount: 10,
     reasonId: 'reason-clean',
     reasonSnapshot: 'Чиста робота',
-    comment: 'Спроба анонімної мутації',
-    commandId: 'cmd-anon-1',
+    comment: 'Має бути заблоковано без POINTS_ANONYMOUS_SPREADSHEET_ID',
+    commandId: 'cmd-anon-unconfigured-1',
   });
   assert.strictEqual(res.ok, false);
-  assert.strictEqual(res.code, 'AUTH_REQUIRED_PRIVILEGED_MUTATION');
+  assert.strictEqual(res.code, 'ANONYMOUS_WRITES_NOT_CONFIGURED');
+  assert.strictEqual(ss.getSheetByName('Операції балів')._rows.length, 1);
 });
 
 runTest('G02: Employee with points_role=manager ONLY (not owner/editor) fails closed with FORBIDDEN_PRIVILEGED_MUTATION', () => {
@@ -934,6 +936,226 @@ runTest('G06: Duplicate penalties blocked, disabled role operations/profiles fai
   });
   assert.strictEqual(doubleClose.ok, false);
   assert.strictEqual(doubleClose.code, 'PERIOD_ALREADY_CLOSED');
+});
+
+runTest('G07: Public Write Mode (BYO standalone) - configurePointsAnonymousSpreadsheet_ & allowed anonymous award/deduction/neutral self-report', () => {
+  const byoSheet = createPointsMockSpreadsheet({ id: 'sheet-byo-main', name: 'Allonsy Main', ownerEmail: 'owner@example.com' });
+  const sandbox = createPointsGasSandbox({
+    spreadsheets: [byoSheet],
+    activeSpreadsheet: null, // Standalone BYO GAS deployment (no container-bound spreadsheet)
+    scriptProperties: {},
+    activeUserEmail: '', // Anonymous visitor
+  });
+
+  // Private configurator is blocked from external RPC dispatch
+  const rpcBlocked = sandbox.gasHandleRpc_({
+    method: 'configurePointsAnonymousSpreadsheet_',
+    spreadsheetInput: 'sheet-byo-main',
+    args: ['sheet-byo-main'],
+  });
+  assert.strictEqual(rpcBlocked.ok, false);
+  assert.strictEqual(rpcBlocked.code, 'GAS_METHOD_BLOCKED');
+
+  // Owner configures allowlist in Apps Script using full connected Google Sheet URL
+  const sheetUrl = 'https://docs.google.com/spreadsheets/d/sheet-byo-main/edit#gid=0';
+  const cfgRes = sandbox.configurePointsAnonymousSpreadsheet_(sheetUrl);
+  assert.strictEqual(cfgRes.ok, true);
+  assert.strictEqual(sandbox._propStore.POINTS_ANONYMOUS_SPREADSHEET_ID, 'sheet-byo-main');
+
+  // 1. Anonymous manual_award via full URL succeeds with audit & snapshot
+  const awardRes = sandbox.gasExecutePointsCommand(sheetUrl, {
+    type: 'manual_adjustment',
+    employeeId: 'emp-perf-1',
+    operationType: 'manual_award',
+    amount: 15,
+    reasonId: 'reason-clean',
+    reasonSnapshot: 'Чиста робота без правок',
+    comment: 'Публічний нагородний бонус',
+    commandId: 'cmd-anon-byo-award-1',
+  });
+  assert.strictEqual(awardRes.ok, true);
+  assert.strictEqual(awardRes.transaction.pointsDelta, 15);
+  assert.strictEqual(awardRes.transaction.actorEmployeeId, 'anonymous@visitor');
+
+  // Idempotent replay of same commandId does not duplicate ledger row
+  const awardDup = sandbox.gasExecutePointsCommand(sheetUrl, {
+    type: 'manual_adjustment',
+    employeeId: 'emp-perf-1',
+    operationType: 'manual_award',
+    amount: 15,
+    reasonId: 'reason-clean',
+    reasonSnapshot: 'Чиста робота без правок',
+    comment: 'Публічний нагородний бонус',
+    commandId: 'cmd-anon-byo-award-1',
+  });
+  assert.strictEqual(awardDup.ok, true);
+  assert.strictEqual(awardDup.idempotent, true);
+
+  // 2. Anonymous manual_deduction succeeds & duplicate penalty guard remains enforced
+  const dedRes = sandbox.gasExecutePointsCommand('sheet-byo-main', {
+    type: 'manual_adjustment',
+    employeeId: 'emp-perf-1',
+    operationType: 'manual_deduction',
+    amount: 5,
+    reasonId: 'reason-miss',
+    reasonSnapshot: 'Пропущена помилка',
+    comment: 'Неопрацьований чекліст',
+    commandId: 'cmd-anon-byo-ded-1',
+  });
+  assert.strictEqual(dedRes.ok, true);
+  assert.strictEqual(dedRes.transaction.pointsDelta, -5);
+
+  const dupDed = sandbox.gasExecutePointsCommand('sheet-byo-main', {
+    type: 'manual_adjustment',
+    employeeId: 'emp-perf-1',
+    operationType: 'manual_deduction',
+    amount: 5,
+    reasonId: 'reason-miss',
+    reasonSnapshot: 'Пропущена помилка',
+    comment: 'неопрацьований чекліст',
+    commandId: 'cmd-anon-byo-ded-2',
+  });
+  assert.strictEqual(dupDed.ok, false);
+  assert.strictEqual(dupDed.code, 'DUPLICATE_PENALTY');
+
+  // 3. Anonymous neutral_self_report succeeds with 0 delta
+  const selfRes = sandbox.gasExecutePointsCommand('sheet-byo-main', {
+    type: 'manual_adjustment',
+    employeeId: 'emp-perf-1',
+    operationType: 'neutral_self_report',
+    amount: 99,
+    reasonId: 'reason-self',
+    reasonSnapshot: 'Самостійне виправлення',
+    comment: 'Виправив самостійно до рев’ю',
+    commandId: 'cmd-anon-byo-self-1',
+  });
+  assert.strictEqual(selfRes.ok, true);
+  assert.strictEqual(selfRes.transaction.pointsDelta, 0);
+  assert.strictEqual(byoSheet.getSheetByName('Операції балів')._rows.length, 4); // header + 3 txs
+  assert.strictEqual(byoSheet.getSheetByName('Журнал змін')._rows.length, 4); // header + 3 audit rows
+});
+
+runTest('G08: Public Write Mode - Rejected anonymous mismatched sheet, non-allowed opType, and signed-in non-admin bypass', () => {
+  const allowedSheet = createPointsMockSpreadsheet({ id: 'sheet-byo-main', ownerEmail: 'owner@example.com' });
+  const otherSheet = createPointsMockSpreadsheet({ id: 'sheet-other-target', ownerEmail: 'other@example.com' });
+  const sandboxAnon = createPointsGasSandbox({
+    spreadsheets: [allowedSheet, otherSheet],
+    activeSpreadsheet: null,
+    scriptProperties: { POINTS_ANONYMOUS_SPREADSHEET_ID: 'sheet-byo-main' },
+    activeUserEmail: '', // Anonymous visitor
+  });
+
+  // Targeting another spreadsheet must fail closed before writing or opening target
+  const otherRes = sandboxAnon.gasExecutePointsCommand('sheet-other-target', {
+    type: 'manual_adjustment',
+    employeeId: 'emp-perf-1',
+    operationType: 'manual_award',
+    amount: 15,
+    reasonId: 'reason-clean',
+    reasonSnapshot: 'Чиста робота без правок',
+    comment: 'Спроба запису в чужу таблицю',
+    commandId: 'cmd-anon-other-1',
+  });
+  assert.strictEqual(otherRes.ok, false);
+  assert.strictEqual(otherRes.code, 'ANONYMOUS_SHEET_MISMATCH');
+  assert.strictEqual(otherSheet.getSheetByName('Операції балів')._rows.length, 1);
+
+  // Attempting to smuggle non-manual operationType via manual_adjustment fails closed
+  const smuggleOpRes = sandboxAnon.gasExecutePointsCommand('sheet-byo-main', {
+    type: 'manual_adjustment',
+    employeeId: 'emp-perf-1',
+    operationType: 'monthly_allocation',
+    amount: 100,
+    reasonId: 'reason-clean',
+    comment: 'Підміна типу операції',
+    commandId: 'cmd-anon-bad-op',
+  });
+  assert.strictEqual(smuggleOpRes.ok, false);
+  assert.strictEqual(smuggleOpRes.code, 'AUTH_REQUIRED_PRIVILEGED_MUTATION');
+
+  // Signed-in non-owner/editor user cannot bypass editor check via anonymous mode even on allowlisted sheet
+  const sandboxSignedInNonAdmin = createPointsGasSandbox({
+    spreadsheets: [allowedSheet],
+    activeSpreadsheet: null,
+    scriptProperties: { POINTS_ANONYMOUS_SPREADSHEET_ID: 'sheet-byo-main' },
+    activeUserEmail: 'olena@example.com',
+  });
+  const nonAdminRes = sandboxSignedInNonAdmin.gasExecutePointsCommand('sheet-byo-main', {
+    type: 'manual_adjustment',
+    employeeId: 'emp-perf-1',
+    operationType: 'manual_award',
+    amount: 10,
+    reasonId: 'reason-clean',
+    comment: 'Користувач без прав редактора',
+    commandId: 'cmd-nonadmin-1',
+  });
+  assert.strictEqual(nonAdminRes.ok, false);
+  assert.strictEqual(nonAdminRes.code, 'FORBIDDEN_PRIVILEGED_MUTATION');
+});
+
+runTest('G09: Public Write Mode - Rejected all anonymous admin/config/sync/period/claim commands even on allowlisted sheet', () => {
+  const allowedSheet = createPointsMockSpreadsheet({ id: 'sheet-byo-main', ownerEmail: 'owner@example.com' });
+  const sandbox = createPointsGasSandbox({
+    spreadsheets: [allowedSheet],
+    activeSpreadsheet: null,
+    scriptProperties: { POINTS_ANONYMOUS_SPREADSHEET_ID: 'sheet-byo-main' },
+    activeUserEmail: '', // Anonymous visitor
+  });
+
+  const privilegedCmds = [
+    { type: 'save_roles', roles: [], commandId: 'cmd-anon-roles' },
+    { type: 'save_profiles', profiles: [], commandId: 'cmd-anon-profiles' },
+    { type: 'save_reasons', reasons: [], commandId: 'cmd-anon-reasons' },
+    { type: 'save_eligibility', rules: [], commandId: 'cmd-anon-elig' },
+    { type: 'ensure_monthly_allocations', monthKey: '2026-11', commandId: 'cmd-anon-alloc' },
+    { type: 'sync_time_earning', commandId: 'cmd-anon-sync' },
+    { type: 'close_period', employeeId: 'emp-perf-1', monthKey: '2026-11', commandId: 'cmd-anon-close' },
+    { type: 'reverse_transaction', transactionId: 'ptx-1', comment: 'Сторно', commandId: 'cmd-anon-rev' },
+    { type: 'transition_claim', claimId: 'claim-1', nextStatus: 'fulfilled', commandId: 'cmd-anon-tr' },
+    { type: 'claim_bonus', employeeId: 'emp-perf-1', bonusId: 'bon-coffee', quantity: 1, commandId: 'cmd-anon-claim' },
+  ];
+
+  for (const cmd of privilegedCmds) {
+    const res = sandbox.gasExecutePointsCommand('sheet-byo-main', cmd);
+    assert.strictEqual(res.ok, false, `Expected ${cmd.type} to fail for anonymous caller`);
+    assert.strictEqual(res.code, 'AUTH_REQUIRED_PRIVILEGED_MUTATION', `Unexpected code for ${cmd.type}: ${res.code}`);
+  }
+});
+
+runTest('G10: Signed-in owner/editor retains BYO multi-sheet read & privileged write access alongside POINTS_ANONYMOUS_SPREADSHEET_ID', () => {
+  const mainSheet = createPointsMockSpreadsheet({ id: 'sheet-byo-main', ownerEmail: 'owner@example.com' });
+  const secondByoSheet = createPointsMockSpreadsheet({ id: 'sheet-byo-second', ownerEmail: 'owner@example.com' });
+  const sandbox = createPointsGasSandbox({
+    spreadsheets: [mainSheet, secondByoSheet],
+    activeSpreadsheet: null,
+    scriptProperties: { POINTS_ANONYMOUS_SPREADSHEET_ID: 'sheet-byo-main' },
+    activeUserEmail: 'owner@example.com',
+  });
+
+  // Owner can still read & execute admin/manual commands on second BYO sheet
+  const loadSecond = sandbox.gasLoadAllData('sheet-byo-second');
+  assert.strictEqual(loadSecond.ok, true);
+  assert.strictEqual(loadSecond.pointsReasons.length, 4);
+
+  const allocSecond = sandbox.gasExecutePointsCommand('sheet-byo-second', {
+    type: 'ensure_monthly_allocations',
+    monthKey: '2026-11',
+    commandId: 'cmd-owner-byo-2',
+  });
+  assert.strictEqual(allocSecond.ok, true);
+
+  const awardSecond = sandbox.gasExecutePointsCommand('sheet-byo-second', {
+    type: 'manual_adjustment',
+    employeeId: 'emp-perf-1',
+    operationType: 'manual_award',
+    amount: 20,
+    reasonId: 'reason-clean',
+    reasonSnapshot: 'Чиста робота без правок',
+    comment: 'Власник у другій BYO таблиці',
+    commandId: 'cmd-owner-byo-award-2',
+  });
+  assert.strictEqual(awardSecond.ok, true);
+  assert.strictEqual(awardSecond.transaction.actorEmployeeId, 'owner@example.com');
 });
 
 // Clean up temporary directory

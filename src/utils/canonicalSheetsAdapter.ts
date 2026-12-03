@@ -1554,10 +1554,12 @@ function normalizePointsRoleId(raw: unknown): PointsRoleId {
   return 'performer';
 }
 
-function normalizePointsReasonOperationType(raw: unknown): PointsReasonOperationType {
+export function normalizePointsReasonOperationType(raw: unknown): PointsReasonOperationType {
   const s = String(raw || '').trim().toLowerCase();
-  if (s === 'manual_award' || s === 'award' || s === 'нарахування') return 'manual_award';
-  if (s === 'manual_deduction' || s === 'deduct' || s === 'deduction' || s === 'списання') return 'manual_deduction';
+  if (s === 'manual_award' || s === 'award' || s === 'нарахування' || s === 'нарахувати') return 'manual_award';
+  if (s === 'manual_deduction' || s === 'deduct' || s === 'deduction' || s === 'списання' || s === 'списати') {
+    return 'manual_deduction';
+  }
   return 'neutral_self_report';
 }
 
@@ -1583,18 +1585,16 @@ function normalizePointsOperationType(raw: unknown): PointsOperationType {
 }
 
 function normalizeAllowedRoles(raw: unknown): PointsRoleId[] {
-  if (Array.isArray(raw)) {
-    const out = raw
-      .map((item) => String(item || '').trim().toLowerCase())
-      .filter((item) => item === 'manager' || item === 'performer') as PointsRoleId[];
-    return out.length > 0 ? Array.from(new Set(out)) : ['manager', 'performer'];
+  const s = Array.isArray(raw)
+    ? raw.map((item) => String(item || '').trim().toLowerCase()).join(',')
+    : String(raw || '').trim().toLowerCase();
+  if (!s || s === 'all' || s === '*' || s === 'усі' || s === 'всі' || s === 'обидві' || s === 'both') {
+    return ['manager', 'performer'];
   }
-  const s = String(raw || '').trim().toLowerCase();
-  if (!s || s === 'all' || s === '*' || s === 'усі') return ['manager', 'performer'];
   const parsed: PointsRoleId[] = [];
   if (s.includes('manager') || s.includes('керівник')) parsed.push('manager');
-  if (s.includes('performer') || s.includes('виконавець')) parsed.push('performer');
-  return parsed.length > 0 ? parsed : ['manager', 'performer'];
+  if (s.includes('performer') || s.includes('виконавц')) parsed.push('performer');
+  return parsed.length > 0 ? Array.from(new Set(parsed)) : ['manager', 'performer'];
 }
 
 export function fromCanonicalPointsRoleRow(row: Record<string, any>): PointsRoleConfig | null {
@@ -1706,7 +1706,7 @@ export function fromCanonicalPointsReasonRow(row: Record<string, any>, fallbackI
     defaultPoints: opType === 'neutral_self_report' ? 0 : Math.max(0, Number(pickCanonicalField(row, ['defaultPoints', 'default_points']) ?? 1) || 0),
     description: String(pickCanonicalField(row, ['description', 'опис']) || '').trim(),
     allowedRoles: normalizeAllowedRoles(pickCanonicalField(row, ['allowedRoles', 'allowed_roles'])),
-    active: pickCanonicalBooleanField(row, ['active', 'активна'], true),
+    active: pickCanonicalBooleanField(row, ['active', 'активна', 'активний'], true),
     sortOrder: !Number.isNaN(rawOrder) && rawOrder > 0 ? rawOrder : (fallbackIndex !== undefined ? fallbackIndex + 1 : 1),
     updatedAtUtc: String(pickCanonicalField(row, ['updatedAtUtc', 'updated_at_utc']) || '').trim(),
   };

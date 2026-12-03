@@ -338,6 +338,7 @@ export interface PointsAuditSummary {
   schemaReady: boolean;
   missingSheets: string[];
   blockedSheets: string[];
+  gasBundleMissing?: boolean;
 }
 
 export type SyncStatus = 'local_preview' | 'disconnected' | 'unverified' | 'connected' | 'error';
