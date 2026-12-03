@@ -476,12 +476,12 @@ export const PointsTeamView: React.FC<PointsTeamViewProps> = ({
           <ShieldAlert className="w-4 h-4 text-emerald-400 shrink-0 mt-0.5" />
           <div className="space-y-1 text-gray-2">
             <div className="font-semibold text-emerald-300">
-              Публічний режим запису активний (GAS v13+)
+              Публічний режим запису активний
             </div>
             <p className="leading-relaxed">
-              Сервер Apps Script налаштовано на прийняття анонімних ручних операцій (нарахування, списання, самозвіт)
-              для дозволеної таблиці (POINTS_ANONYMOUS_SPREADSHEET_ID). Адміністративні та конфігураційні команди
-              залишаються захищеними для власника/редактора таблиці.
+              Анонімні ручні нарахування, списання та самозвіти дозволені лише для таблиці, налаштованої на сервері
+              Apps Script. Адміністративні та конфігураційні команди залишаються доступними лише для власника або
+              редактора таблиці.
             </p>
           </div>
         </div>
