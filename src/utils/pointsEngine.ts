@@ -189,6 +189,47 @@ export function getMonthKeyFromEntry(entry: TimeEntry): string {
   return getKyivDateParts(new Date()).monthKey;
 }
 
+/**
+ * Normalizes a month key from plain 'YYYY-MM', calendar 'YYYY-MM-DD',
+ * Google Sheets Date objects, or timezone-qualified ISO/RFC timestamps
+ * (such as '2026-11-30T22:00:00.000Z') to canonical 'YYYY-MM' in Europe/Kyiv.
+ */
+export function normalizeMonthKey(raw: unknown, fallbackIso?: string | null): string {
+  const parseSingle = (value: unknown): string => {
+    if (value === undefined || value === null) return '';
+    if (value instanceof Date) {
+      return Number.isNaN(value.getTime()) ? '' : getKyivDateParts(value).monthKey;
+    }
+    const text = String(value).trim();
+    if (!text) return '';
+    if (/^\d{4}-(0[1-9]|1[0-2])$/.test(text)) {
+      return text;
+    }
+    if (/^\d{4}-(0[1-9]|1[0-2])-(0[1-9]|[12]\d|3[01])$/.test(text)) {
+      return text.slice(0, 7);
+    }
+    if (/^\d{4}-\d{2}-\d{2}[T ]\d{2}:\d{2}(?::\d{2}(?:\.\d+)?)?(?:Z|[+-]\d{2}:?\d{2})$/i.test(text)) {
+      const normalizedIso = text.includes(' ') ? text.replace(' ', 'T') : text;
+      const parsed = new Date(normalizedIso);
+      if (!Number.isNaN(parsed.getTime())) {
+        return getKyivDateParts(parsed).monthKey;
+      }
+    }
+    if (/^\d{4}-(0[1-9]|1[0-2])-\d{2}[T ]\d{2}:\d{2}/.test(text)) {
+      return text.slice(0, 7);
+    }
+    if (/[a-zA-Z]{3}/.test(text)) {
+      const parsed = new Date(text);
+      if (!Number.isNaN(parsed.getTime())) {
+        return getKyivDateParts(parsed).monthKey;
+      }
+    }
+    return text;
+  };
+
+  return parseSingle(raw) || parseSingle(fallbackIso);
+}
+
 /* ============================================================================
  * Role & Profile Resolution
  * ========================================================================== */
