@@ -6,7 +6,6 @@ import {
   Clock,
   Gift,
   Lock,
-  ShieldAlert,
   ShieldCheck,
   Upload,
   User,
@@ -201,7 +200,6 @@ export const BonusesView: React.FC<BonusesViewProps> = ({
     }
   };
 
-  const isGasMode = syncState.runtimeMode === 'gas_hosted';
 
   return (
     <div className="p-4 sm:p-6 lg:p-8 max-w-7xl mx-auto space-y-6 sm:space-y-8">
@@ -277,7 +275,7 @@ export const BonusesView: React.FC<BonusesViewProps> = ({
         </div>
       </div>
 
-      {/* Read-only or GAS Security Notice */}
+      {/* Read-only notice */}
       {effectiveReadOnly ? (
         <div className="bg-bg-1 border border-accent/30 rounded-2xl p-3.5 sm:p-4 flex items-start gap-3 text-xs">
           <Lock className="w-4 h-4 text-accent shrink-0 mt-0.5" />
@@ -288,28 +286,7 @@ export const BonusesView: React.FC<BonusesViewProps> = ({
             </p>
           </div>
         </div>
-      ) : isGasMode && (
-        <div className="bg-bg-1 border border-amber-500/30 rounded-2xl p-3.5 sm:p-4 flex items-start gap-3 text-xs">
-          <ShieldAlert className="w-4 h-4 text-amber-400 shrink-0 mt-0.5" />
-          <div className="space-y-1 text-gray-2">
-            <div className="font-semibold text-fg">
-              Правила оновлення статусів та захисту операцій у Google Apps Script
-            </div>
-            <p className="leading-relaxed">
-              Бонуси видаються фізично поза застосунком — тут фіксується лише їхній статус. Для налаштованої
-              прив’язаної таблиці (<code className="text-accent">ALLONSY_BOUND_SPREADSHEET_ID</code> /{' '}
-              <code className="text-accent">BOUND_SPREADSHEET_ID</code>) доступне позначення погоджених запитів як{' '}
-              <strong className="text-fg">«Видано»</strong> (лише фіксація зовнішньої видачі, без повторного списання
-              балів) або скасування (<strong className="text-fg">«Скасувати»</strong>) лише для запитів в очікуванні
-              чи погоджених (одноразове повернення з урахуванням терміну дії балів). Оформлення нових запитів,
-              погодження (<strong className="text-fg">«Погодити»</strong>) та адміністративні зміни й надалі вимагають
-              підтвердженого облікового запису Google (
-              <code className="text-accent">Session.getActiveUser().getEmail()</code>), інакше сервер повертає{' '}
-              <code className="text-amber-300">AUTH_REQUIRED_PRIVILEGED_MUTATION</code>.
-            </p>
-          </div>
-        </div>
-      )}
+      ) : null}
 
       {feedback && (
         <div
