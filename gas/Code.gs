@@ -8,8 +8,8 @@
  *   no creating extra tabs, no wiping sheets, and no index-0 fallback.
  */
 
-var GAS_TEMPLATE_VERSION = '2.4.0-points-rewards';
-var GAS_TEMPLATE_BUILD_ID = '2026-11-19-points-rewards-01';
+var GAS_TEMPLATE_VERSION = '2.4.2-bonus-status-bound';
+var GAS_TEMPLATE_BUILD_ID = '2026-12-30-bonus-status-bound-01';
 
 
 function gasJsonOutput_(data) {
@@ -94,7 +94,8 @@ function extractSpreadsheetIdFromInput_(rawInput) {
 function getPinnedSpreadsheetId_() {
   try {
     if (typeof PropertiesService !== 'undefined' && PropertiesService && typeof PropertiesService.getScriptProperties === 'function') {
-      return String(PropertiesService.getScriptProperties().getProperty('BOUND_SPREADSHEET_ID') || '').trim();
+      var props = PropertiesService.getScriptProperties();
+      return String(props.getProperty('ALLONSY_BOUND_SPREADSHEET_ID') || props.getProperty('BOUND_SPREADSHEET_ID') || '').trim();
     }
   } catch (err) {}
   return '';
@@ -135,75 +136,6 @@ function initializeBoundSpreadsheet_() {
     alreadyInitialized: Boolean(existingId === activeId),
     spreadsheetId: activeId,
     spreadsheetName: activeName
-  };
-}
-
-function getPointsAnonymousSpreadsheetId_() {
-  try {
-    if (typeof PropertiesService !== 'undefined' && PropertiesService && typeof PropertiesService.getScriptProperties === 'function') {
-      var raw = String(PropertiesService.getScriptProperties().getProperty('POINTS_ANONYMOUS_SPREADSHEET_ID') || '').trim();
-      return extractSpreadsheetIdFromInput_(raw);
-    }
-  } catch (err) {}
-  return '';
-}
-
-/**
- * Private owner-run one-time configurator (trailing underscore prevents google.script.run / RPC exposure).
- * Sets POINTS_ANONYMOUS_SPREADSHEET_ID in Script Properties for public anonymous manual points writes.
- * Works for standalone BYO GAS deployments (by passing the connected sheet URL/ID) and container-bound scripts.
- */
-function configurePointsAnonymousSpreadsheet_(spreadsheetUrlOrId) {
-  var targetId = extractSpreadsheetIdFromInput_(spreadsheetUrlOrId);
-  if (!targetId) {
-    try {
-      if (typeof SpreadsheetApp !== 'undefined' && SpreadsheetApp && typeof SpreadsheetApp.getActiveSpreadsheet === 'function') {
-        var active = SpreadsheetApp.getActiveSpreadsheet();
-        if (active && typeof active.getId === 'function') {
-          targetId = extractSpreadsheetIdFromInput_(active.getId());
-        }
-      }
-    } catch (err) {}
-  }
-  if (!targetId) {
-    return {
-      ok: false,
-      code: 'SPREADSHEET_URL_REQUIRED',
-      error: 'Передайте URL або ID дозволеної Google Таблиці у configurePointsAnonymousSpreadsheet_(spreadsheetUrlOrId) або задайте Script Property POINTS_ANONYMOUS_SPREADSHEET_ID.'
-    };
-  }
-  var pinnedId = getPinnedSpreadsheetId_();
-  if (pinnedId && pinnedId !== targetId) {
-    return {
-      ok: false,
-      code: 'SPREADSHEET_BINDING_MISMATCH',
-      boundSpreadsheetId: pinnedId,
-      targetSpreadsheetId: targetId,
-      error: 'Скрипт уже прив’язаний до іншої таблиці (' + pinnedId + '). Переналаштування на іншу таблицю заблоковано.'
-    };
-  }
-  var openedSs = null;
-  try {
-    openedSs = SpreadsheetApp.openById(targetId);
-  } catch (err2) {
-    return {
-      ok: false,
-      code: 'SPREADSHEET_UNAVAILABLE',
-      error: 'Не вдалося відкрити вказану Google Таблицю. Перевірте URL/ID та доступ власника скрипта.'
-    };
-  }
-  var resolvedId = String((openedSs && typeof openedSs.getId === 'function' ? openedSs.getId() : '') || targetId).trim();
-  var resolvedName = String((openedSs && typeof openedSs.getName === 'function' ? openedSs.getName() : '') || '').trim();
-  var props = PropertiesService.getScriptProperties();
-  props.setProperty('POINTS_ANONYMOUS_SPREADSHEET_ID', resolvedId);
-  if (resolvedName) {
-    props.setProperty('POINTS_ANONYMOUS_SPREADSHEET_NAME', resolvedName);
-  }
-  return {
-    ok: true,
-    propertyKey: 'POINTS_ANONYMOUS_SPREADSHEET_ID',
-    spreadsheetId: resolvedId,
-    spreadsheetName: resolvedName
   };
 }
 
@@ -3382,27 +3314,6 @@ function appendChangeLogServer_(ss, entityType, entityId, action, beforeObj, aft
   upsertCanonicalRows(sheet, 'audit_id', [rowObj], function(r) { return r; }, ['audit_id']);
 }
 
-function hasChangeLogCommandServer_(ss, entityType, entityId, action, commandId) {
-  var cmdId = String(commandId || '').trim();
-  if (!cmdId) return false;
-  var sheet = ss.getSheetByName('Журнал змін');
-  if (!sheet) return false;
-  var readRes = readCanonicalSheetObjects(sheet, ['audit_id', 'entity_type', 'entity_id', 'action']);
-  if (!readRes.ok || !readRes.objects) return false;
-  for (var i = 0; i < readRes.objects.length; i++) {
-    var row = readRes.objects[i];
-    if (
-      formatSheetCell(row['entity_type'], 'text').trim() === entityType &&
-      formatSheetCell(row['entity_id'], 'text').trim() === entityId &&
-      formatSheetCell(row['action'], 'text').trim() === action &&
-      formatSheetCell(row['command_id'], 'text').trim() === cmdId
-    ) {
-      return true;
-    }
-  }
-  return false;
-}
-
 function computeAvailableBalanceServer_(employeeId, transactions, positiveGraceMonths, negativeCarryover) {
   var nowMs = Date.now();
   var empTxs = transactions
@@ -3519,53 +3430,30 @@ function mapTxToCanonicalSheetRowServer_(tx) {
   };
 }
 
-function isAllowedAnonymousManualOpType_(opType) {
-  var op = String(opType || '');
-  return op === 'manual_award' || op === 'manual_deduction' || op === 'neutral_self_report';
+function hasChangeLogCommandServer_(ss, entityType, entityId, action, commandId) {
+  var cmdId = String(commandId || '').trim();
+  if (!cmdId) return false;
+  var sheet = ss.getSheetByName('Журнал змін');
+  if (!sheet) return false;
+  var readRes = readCanonicalSheetObjects(sheet, ['audit_id', 'entity_type', 'entity_id', 'action']);
+  if (!readRes.ok || !readRes.objects) return false;
+  for (var i = 0; i < readRes.objects.length; i++) {
+    var row = readRes.objects[i];
+    if (
+      formatSheetCell(row['entity_type'], 'text').trim() === entityType &&
+      formatSheetCell(row['entity_id'], 'text').trim() === entityId &&
+      formatSheetCell(row['action'], 'text').trim() === action &&
+      formatSheetCell(row['command_id'], 'text').trim() === cmdId
+    ) {
+      return true;
+    }
+  }
+  return false;
 }
 
 function isAllowedAnonymousClaimStatus_(nextStatus) {
   var st = String(nextStatus || '').trim();
   return st === 'fulfilled' || st === 'cancelled';
-}
-
-function checkAnonymousPointsSheetPreLock_(spreadsheetInput) {
-  var preAllowedAnonId = getPointsAnonymousSpreadsheetId_();
-  if (!preAllowedAnonId) {
-    return {
-      ok: false,
-      success: false,
-      code: 'ANONYMOUS_WRITES_NOT_CONFIGURED',
-      error: 'Анонімні операції балів не налаштовані: задайте Script Property POINTS_ANONYMOUS_SPREADSHEET_ID для підключеної таблиці.'
-    };
-  }
-  var prePinnedId = getPinnedSpreadsheetId_();
-  if (prePinnedId && prePinnedId !== preAllowedAnonId) {
-    return {
-      ok: false,
-      success: false,
-      code: 'ANONYMOUS_SHEET_MISMATCH',
-      error: 'Анонімні операції балів дозволені лише для дозволеної Google Таблиці (POINTS_ANONYMOUS_SPREADSHEET_ID).'
-    };
-  }
-  var preReqId = extractSpreadsheetIdFromInput_(spreadsheetInput);
-  if (preReqId && preReqId !== preAllowedAnonId) {
-    return {
-      ok: false,
-      success: false,
-      code: 'ANONYMOUS_SHEET_MISMATCH',
-      error: 'Анонімні операції балів дозволені лише для дозволеної Google Таблиці (POINTS_ANONYMOUS_SPREADSHEET_ID).'
-    };
-  }
-  if (!preReqId && !prePinnedId) {
-    return {
-      ok: false,
-      success: false,
-      code: 'SPREADSHEET_URL_REQUIRED',
-      error: 'Додайте посилання на власну Google Таблицю в Налаштуваннях → Google Таблиця.'
-    };
-  }
-  return { ok: true, allowedAnonId: preAllowedAnonId };
 }
 
 function gasExecutePointsCommand(spreadsheetInput, arg1, arg2) {
@@ -3574,123 +3462,30 @@ function gasExecutePointsCommand(spreadsheetInput, arg1, arg2) {
     return { ok: false, success: false, code: 'INVALID_POINTS_COMMAND', error: 'Некоректна команда системи балів.' };
   }
 
-  var preCmdType = String(cmd.type);
-  var preCallerEmail = getVerifiedCallerEmail_();
-  if (!preCallerEmail) {
-    if (preCmdType === 'manual_adjustment') {
-      if (!isAllowedAnonymousManualOpType_(cmd.operationType)) {
-        return {
-          ok: false,
-          success: false,
-          code: 'AUTH_REQUIRED_PRIVILEGED_MUTATION',
-          error: 'Анонімні операції дозволені лише для ручного нарахування, списання або самозвіту.'
-        };
-      }
-      var manualPreCheck = checkAnonymousPointsSheetPreLock_(spreadsheetInput);
-      if (!manualPreCheck.ok) return manualPreCheck;
-    } else if (preCmdType === 'transition_claim') {
-      if (!isAllowedAnonymousClaimStatus_(cmd.nextStatus)) {
-        return {
-          ok: false,
-          success: false,
-          code: 'AUTH_REQUIRED_PRIVILEGED_MUTATION',
-          error: 'Без підтвердженого облікового запису Google дозволено лише позначати існуючий запит на бонус як виданий (fulfilled) або скасований (cancelled).'
-        };
-      }
-      var claimPreCheck = checkAnonymousPointsSheetPreLock_(spreadsheetInput);
-      if (!claimPreCheck.ok) return claimPreCheck;
-    } else {
-      return {
-        ok: false,
-        success: false,
-        code: 'AUTH_REQUIRED_PRIVILEGED_MUTATION',
-        error: 'Операцію заблоковано: анонімний виклик Apps Script не підтверджує особу користувача (Session.getActiveUser().getEmail() порожній).'
-      };
-    }
-  }
-
-  return withUserWriteLock(function(ss, spreadsheetId) {
+  return withUserWriteLock(function(ss) {
     var cmdType = String(cmd.type);
     var authRes;
     if (cmdType === 'claim_bonus') {
       authRes = verifyPointsSelfOrAdminCaller_(ss, String(cmd.employeeId || '').trim());
-    } else if (cmdType === 'manual_adjustment') {
-      var privAuth = verifyPrivilegedPointsCaller_(ss);
-      if (privAuth.ok) {
-        authRes = privAuth;
-      } else {
-        var email = getVerifiedCallerEmail_();
-        if (!email) {
-          if (!isAllowedAnonymousManualOpType_(cmd.operationType)) {
-            return {
-              ok: false,
-              success: false,
-              code: 'AUTH_REQUIRED_PRIVILEGED_MUTATION',
-              error: 'Анонімні операції дозволені лише для ручного нарахування, списання або самозвіту.'
-            };
-          }
-          var allowedAnonId = getPointsAnonymousSpreadsheetId_();
-          if (!allowedAnonId) {
-            return {
-              ok: false,
-              success: false,
-              code: 'ANONYMOUS_WRITES_NOT_CONFIGURED',
-              error: 'Анонімні ручні операції балів не налаштовані: задайте Script Property POINTS_ANONYMOUS_SPREADSHEET_ID для підключеної таблиці.'
-            };
-          }
-          if (spreadsheetId !== allowedAnonId) {
-            return {
-              ok: false,
-              success: false,
-              code: 'ANONYMOUS_SHEET_MISMATCH',
-              error: 'Анонімні операції балів дозволені лише для дозволеної Google Таблиці (POINTS_ANONYMOUS_SPREADSHEET_ID).'
-            };
-          }
-          authRes = { ok: true, isAdmin: false, email: 'anonymous@visitor' };
-        } else {
-          authRes = privAuth;
-        }
+    } else if (cmdType === 'transition_claim' && !getVerifiedCallerEmail_()) {
+      if (!isAllowedAnonymousClaimStatus_(cmd.nextStatus)) {
+        return { ok: false, success: false, code: 'AUTH_REQUIRED_PRIVILEGED_MUTATION', error: 'Дозволено лише відмітити видачу або скасувати запит.' };
       }
-    } else if (cmdType === 'transition_claim') {
-      var privClaimAuth = verifyPrivilegedPointsCaller_(ss);
-      if (privClaimAuth.ok) {
-        authRes = privClaimAuth;
-      } else {
-        var claimCallerEmail = getVerifiedCallerEmail_();
-        if (!claimCallerEmail) {
-          if (!isAllowedAnonymousClaimStatus_(cmd.nextStatus)) {
-            return {
-              ok: false,
-              success: false,
-              code: 'AUTH_REQUIRED_PRIVILEGED_MUTATION',
-              error: 'Без підтвердженого облікового запису Google дозволено лише позначати існуючий запит на бонус як виданий (fulfilled) або скасований (cancelled).'
-            };
-          }
-          var allowedClaimAnonId = getPointsAnonymousSpreadsheetId_();
-          if (!allowedClaimAnonId) {
-            return {
-              ok: false,
-              success: false,
-              code: 'ANONYMOUS_WRITES_NOT_CONFIGURED',
-              error: 'Анонімні операції балів не налаштовані: задайте Script Property POINTS_ANONYMOUS_SPREADSHEET_ID для підключеної таблиці.'
-            };
-          }
-          if (spreadsheetId !== allowedClaimAnonId) {
-            return {
-              ok: false,
-              success: false,
-              code: 'ANONYMOUS_SHEET_MISMATCH',
-              error: 'Анонімні операції балів дозволені лише для дозволеної Google Таблиці (POINTS_ANONYMOUS_SPREADSHEET_ID).'
-            };
-          }
-          authRes = { ok: true, isAdmin: false, email: 'anonymous@visitor' };
-        } else {
-          authRes = privClaimAuth;
-        }
+      var claimTargetId = getPinnedSpreadsheetId_();
+      if (!claimTargetId || !ss || String(ss.getId()) !== claimTargetId) {
+        return { ok: false, success: false, code: 'ANONYMOUS_WRITES_BOUND_SHEET_ONLY', error: 'Анонімні операції дозволені лише для прив’язаної таблиці Allonsy.' };
       }
+      authRes = { ok: true, isAdmin: false, email: 'anonymous@visitor' };
+    } else if (cmdType === 'manual_adjustment' && !getVerifiedCallerEmail_()) {
+      var anonymousTargetId = getPinnedSpreadsheetId_();
+      if (!anonymousTargetId || !ss || String(ss.getId()) !== anonymousTargetId) {
+        return { ok: false, success: false, code: 'ANONYMOUS_WRITES_BOUND_SHEET_ONLY', error: 'Анонімні операції дозволені лише для прив’язаної таблиці Allonsy.' };
+      }
+      authRes = { ok: true, isAdmin: false, email: 'anonymous@visitor' };
     } else {
       authRes = verifyPrivilegedPointsCaller_(ss);
     }
+
     if (!authRes.ok) {
       return authRes;
     }
@@ -4335,6 +4130,9 @@ function gasExecutePointsCommand(spreadsheetInput, arg1, arg2) {
           };
         }
 
+        if (!authRes.isAdmin && ((nextSt === 'fulfilled' && targetClaim.status !== 'approved') || (nextSt === 'cancelled' && targetClaim.status !== 'requested' && targetClaim.status !== 'approved'))) {
+          return { ok: false, success: false, code: 'INVALID_STATUS', error: 'Цей перехід статусу недоступний.' };
+        }
         if (targetClaim.status === 'cancelled') {
           return { ok: false, success: false, code: 'INVALID_STATUS', error: 'Запит уже скасовано.' };
         }
