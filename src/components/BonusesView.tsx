@@ -297,11 +297,13 @@ export const BonusesView: React.FC<BonusesViewProps> = ({
             </div>
             <p className="leading-relaxed">
               Бонуси видаються фізично поза застосунком — тут фіксується лише їхній статус. Для налаштованої
-              прив’язаної таблиці (<code className="text-accent">POINTS_ANONYMOUS_SPREADSHEET_ID</code>) доступне
-              позначення існуючих запитів як <strong className="text-fg">«Виконано»</strong> (без повторного списання
-              балів) або <strong className="text-fg">«Скасовано»</strong> (одноразове повернення з урахуванням терміну
-              дії балів). Оформлення нових запитів, погодження (<strong className="text-fg">«Погодити»</strong>) та
-              адміністративні зміни й надалі вимагають підтвердженого облікового запису Google (
+              прив’язаної таблиці (<code className="text-accent">ALLONSY_BOUND_SPREADSHEET_ID</code> /{' '}
+              <code className="text-accent">BOUND_SPREADSHEET_ID</code>) доступне позначення погоджених запитів як{' '}
+              <strong className="text-fg">«Видано»</strong> (лише фіксація зовнішньої видачі, без повторного списання
+              балів) або скасування (<strong className="text-fg">«Скасувати»</strong>) лише для запитів в очікуванні
+              чи погоджених (одноразове повернення з урахуванням терміну дії балів). Оформлення нових запитів,
+              погодження (<strong className="text-fg">«Погодити»</strong>) та адміністративні зміни й надалі вимагають
+              підтвердженого облікового запису Google (
               <code className="text-accent">Session.getActiveUser().getEmail()</code>), інакше сервер повертає{' '}
               <code className="text-amber-300">AUTH_REQUIRED_PRIVILEGED_MUTATION</code>.
             </p>
@@ -546,7 +548,10 @@ export const BonusesView: React.FC<BonusesViewProps> = ({
               <span>Історія отриманих бонусів</span>
             </h3>
             <p className="text-[11px] text-gray-2 mt-0.5">
-              Бонуси видаються поза застосунком; журнал зберігає статуси, дати та аудит (при скасуванні повертаються лише незгорілі бали, без повторного повернення).
+              Бонуси видаються фізично поза застосунком — кнопка «Видано» лише фіксує факт зовнішньої видачі для
+              погоджених запитів (без повторного списання балів), а «Скасувати» доступне для запитів в очікуванні або
+              погоджених (при скасуванні повертаються лише незгорілі бали, без повторного повернення). Журнал зберігає
+              статуси, дати та аудит.
             </p>
           </div>
 
@@ -620,7 +625,7 @@ export const BonusesView: React.FC<BonusesViewProps> = ({
                     )}
                   </div>
 
-                  {!effectiveReadOnly && claim.status !== 'cancelled' && (
+                  {!effectiveReadOnly && (claim.status === 'requested' || claim.status === 'approved') && (
                     <div className="flex flex-wrap items-center gap-2 shrink-0">
                       {claim.status === 'requested' && (
                         <button
@@ -634,16 +639,17 @@ export const BonusesView: React.FC<BonusesViewProps> = ({
                         </button>
                       )}
 
-                      {(claim.status === 'requested' || claim.status === 'approved') && (
+                      {claim.status === 'approved' && (
                         <button
                           type="button"
                           disabled={Boolean(isBusy)}
-                          title="Позначити бонус як виданий поза застосунком (без повторного списання балів)"
+                          title="Зафіксувати видачу бонусу поза застосунком (без повторного списання балів)"
+                          aria-label="Видано — зафіксувати видачу бонусу поза застосунком"
                           onClick={() => handleTransition(claim.id, 'fulfilled')}
                           className="px-3 py-1.5 rounded-xl bg-emerald-500/15 hover:bg-emerald-500/25 border border-emerald-500/30 text-emerald-300 text-xs font-semibold flex items-center gap-1.5 transition-colors cursor-pointer"
                         >
                           <CheckCircle2 className="w-3.5 h-3.5" />
-                          <span>Виконано</span>
+                          <span>Видано</span>
                         </button>
                       )}
 
