@@ -50,7 +50,7 @@ import {
 } from '../types';
 import { isValidRemoteImageUrl, normalizeDriveImageUrl } from './imageUrlValidator';
 import { isStaleLocalAssetPath } from './assetResolver';
-import { normalizeNullableBoolean, normalizeNullableNumber } from './pointsEngine';
+import { normalizeMonthKey, normalizeNullableBoolean, normalizeNullableNumber } from './pointsEngine';
 
 function normalizeKeyLabel(key: string): string {
   return key
@@ -1743,9 +1743,10 @@ export function fromCanonicalPointsTransactionRow(row: Record<string, any>): Poi
   if (!id || !employeeId) return null;
   const occurredAtUtc = String(pickCanonicalField(row, ['occurredAtUtc', 'occurred_at_utc']) || '').trim();
   const createdAtUtc = String(pickCanonicalField(row, ['createdAtUtc', 'created_at_utc']) || occurredAtUtc || '').trim();
-  const monthKey =
-    String(pickCanonicalField(row, ['monthKey', 'month_key']) || '').trim() ||
-    (occurredAtUtc ? occurredAtUtc.slice(0, 7) : '');
+  const monthKey = normalizeMonthKey(
+    pickCanonicalField(row, ['monthKey', 'month_key']),
+    occurredAtUtc
+  );
 
   return {
     id,
@@ -1779,7 +1780,7 @@ export function normalizeLoadedPointsTransactions(rows: unknown): PointsTransact
 export function fromCanonicalPointsPeriodRow(row: Record<string, any>): PointsPeriod | null {
   const id = String(pickCanonicalField(row, ['id', 'period_id']) || '').trim();
   const employeeId = String(pickCanonicalField(row, ['employeeId', 'employee_id']) || '').trim();
-  const monthKey = String(pickCanonicalField(row, ['monthKey', 'month_key']) || '').trim();
+  const monthKey = normalizeMonthKey(pickCanonicalField(row, ['monthKey', 'month_key']));
   if (!id || !employeeId || !monthKey) return null;
   const statusRaw = String(pickCanonicalField(row, ['status']) || 'open').trim().toLowerCase();
   const status: PointsPeriodStatus = statusRaw === 'closed' || statusRaw === 'закрито' ? 'closed' : 'open';
