@@ -293,13 +293,17 @@ export const BonusesView: React.FC<BonusesViewProps> = ({
           <ShieldAlert className="w-4 h-4 text-amber-400 shrink-0 mt-0.5" />
           <div className="space-y-1 text-gray-2">
             <div className="font-semibold text-fg">
-              Захист серверних операцій балів і бонусів у Google Apps Script
+              Правила оновлення статусів та захисту операцій у Google Apps Script
             </div>
             <p className="leading-relaxed">
-              Погодження, виконання, скасування та видача бонусів перевіряються на сервері через особу Google (
-              <code className="text-accent">Session.getActiveUser().getEmail()</code>). Якщо вебпрограма
-              опублікована анонімно, сервер відхилить захищену мутацію з кодом{' '}
-              <code className="text-amber-300">AUTH_REQUIRED_PRIVILEGED_MUTATION</code> — без підміни ролями.
+              Бонуси видаються фізично поза застосунком — тут фіксується лише їхній статус. Для налаштованої
+              прив’язаної таблиці (<code className="text-accent">POINTS_ANONYMOUS_SPREADSHEET_ID</code>) доступне
+              позначення існуючих запитів як <strong className="text-fg">«Виконано»</strong> (без повторного списання
+              балів) або <strong className="text-fg">«Скасовано»</strong> (одноразове повернення з урахуванням терміну
+              дії балів). Оформлення нових запитів, погодження (<strong className="text-fg">«Погодити»</strong>) та
+              адміністративні зміни й надалі вимагають підтвердженого облікового запису Google (
+              <code className="text-accent">Session.getActiveUser().getEmail()</code>), інакше сервер повертає{' '}
+              <code className="text-amber-300">AUTH_REQUIRED_PRIVILEGED_MUTATION</code>.
             </p>
           </div>
         </div>
@@ -542,7 +546,7 @@ export const BonusesView: React.FC<BonusesViewProps> = ({
               <span>Історія отриманих бонусів</span>
             </h3>
             <p className="text-[11px] text-gray-2 mt-0.5">
-              Журнал запитів, погоджень, видач та скасувань (при скасуванні повертаються лише незгорілі бали).
+              Бонуси видаються поза застосунком; журнал зберігає статуси, дати та аудит (при скасуванні повертаються лише незгорілі бали, без повторного повернення).
             </p>
           </div>
 
@@ -634,6 +638,7 @@ export const BonusesView: React.FC<BonusesViewProps> = ({
                         <button
                           type="button"
                           disabled={Boolean(isBusy)}
+                          title="Позначити бонус як виданий поза застосунком (без повторного списання балів)"
                           onClick={() => handleTransition(claim.id, 'fulfilled')}
                           className="px-3 py-1.5 rounded-xl bg-emerald-500/15 hover:bg-emerald-500/25 border border-emerald-500/30 text-emerald-300 text-xs font-semibold flex items-center gap-1.5 transition-colors cursor-pointer"
                         >

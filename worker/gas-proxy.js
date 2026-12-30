@@ -365,8 +365,23 @@ export default {
         method: 'POST',
         headers: { 'content-type': 'application/json', accept: 'application/json' },
         body: JSON.stringify({ method, args, spreadsheetInput }),
-        redirect: 'follow',
+        redirect: 'manual',
       });
+      if ([301, 302, 303, 307, 308].includes(upstream.status)) {
+        const location = upstream.headers.get('location');
+        if (location) {
+          let locUrl;
+          try {
+            locUrl = new URL(location);
+          } catch {}
+          if (locUrl && locUrl.protocol === 'https:' && (locUrl.hostname.endsWith('googleusercontent.com') || locUrl.hostname.endsWith('script.google.com'))) {
+            upstream = await fetch(locUrl.toString(), {
+              method: 'GET',
+              headers: { accept: 'application/json' },
+            });
+          }
+        }
+      }
       const text = await upstream.text();
       let data;
       try {

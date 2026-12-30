@@ -1111,7 +1111,7 @@ runTest('G09: Public Write Mode - Rejected all anonymous admin/config/sync/perio
     { type: 'sync_time_earning', commandId: 'cmd-anon-sync' },
     { type: 'close_period', employeeId: 'emp-perf-1', monthKey: '2026-11', commandId: 'cmd-anon-close' },
     { type: 'reverse_transaction', transactionId: 'ptx-1', comment: 'Сторно', commandId: 'cmd-anon-rev' },
-    { type: 'transition_claim', claimId: 'claim-1', nextStatus: 'fulfilled', commandId: 'cmd-anon-tr' },
+    { type: 'transition_claim', claimId: 'claim-1', nextStatus: 'approved', commandId: 'cmd-anon-tr-approve' },
     { type: 'claim_bonus', employeeId: 'emp-perf-1', bonusId: 'bon-coffee', quantity: 1, commandId: 'cmd-anon-claim' },
   ];
 
@@ -1156,6 +1156,311 @@ runTest('G10: Signed-in owner/editor retains BYO multi-sheet read & privileged w
   });
   assert.strictEqual(awardSecond.ok, true);
   assert.strictEqual(awardSecond.transaction.actorEmployeeId, 'owner@example.com');
+});
+
+runTest('G11: Anonymous transition_claim marks existing approved request as fulfilled without re-deducting points, preserves dates/history, and enforces idempotency', () => {
+  const ss = createPointsMockSpreadsheet({ id: 'sheet-bound-status', ownerEmail: 'owner@example.com' });
+  const txSheet = ss.getSheetByName('Операції балів');
+  const claimsSheet = ss.getSheetByName('Отримані бонуси');
+  const auditSheet = ss.getSheetByName('Журнал змін');
+
+  // Seed ledger award + spend + existing approved bonus claim
+  txSheet.appendRow(['ptx-award-1', 'emp-perf-1', 'monthly_allocation', 60, 'base', 'Місячна база', '', '', '', '', '2026-11-01T08:00:00.000Z', '2026-11-01T08:00:00.000Z', 'owner@example.com', 'cmd-aw-1', '', '2026-11', '2027-01-01T00:00:00.000Z']);
+  txSheet.appendRow(['ptx-spend-1', 'emp-perf-1', 'reward_spend', -40, 'bonus:bon-coffee', 'Бонус: Кава (×1)', 'Запит', '', '', '', '2026-11-10T10:00:00.000Z', '2026-11-10T10:00:00.000Z', 'owner@example.com', 'cmd-sp-1', '', '2026-11', '']);
+  claimsSheet.appendRow([
+    'claim-101', 'bon-coffee', 'Кава', 'emp-perf-1', 1, 40, 40,
+    '2026-11-10T10:00:00.000Z', 'approved', '', 'Оригінальний коментар',
+    'cmd-claim-101', '2026-11-10T10:05:00.000Z', 'owner@example.com',
+    '2026-11-10T10:05:00.000Z', 'ptx-spend-1', 'elig-1',
+  ]);
+  const txCountBefore = txSheet._rows.length;
+
+  const sandboxAnon = createPointsGasSandbox({
+    spreadsheets: [ss],
+    activeSpreadsheet: ss,
+    scriptProperties: {
+      BOUND_SPREADSHEET_ID: 'sheet-bound-status',
+      POINTS_ANONYMOUS_SPREADSHEET_ID: 'sheet-bound-status',
+    },
+    activeUserEmail: '', // anonymous caller
+  });
+
+  const fulfillRes = sandboxAnon.gasExecutePointsCommand('sheet-bound-status', {
+    type: 'transition_claim',
+    claimId: 'claim-101',
+    nextStatus: 'fulfilled',
+    comment: 'Видано особисто',
+    commandId: 'cmd-mark-issued-101',
+  });
+  assert.strictEqual(fulfillRes.ok, true);
+  assert.strictEqual(fulfillRes.claim.status, 'fulfilled');
+  assert.ok(fulfillRes.claim.fulfilledAtUtc, 'fulfilledAtUtc must be populated');
+  assert.strictEqual(fulfillRes.claim.requestedAtUtc, '2026-11-10T10:00:00.000Z');
+  assert.strictEqual(fulfillRes.claim.approvedByEmployeeId, 'owner@example.com');
+  assert.strictEqual(fulfillRes.claim.approvedAtUtc, '2026-11-10T10:05:00.000Z');
+  assert.strictEqual(fulfillRes.claim.pointsTransactionId, 'ptx-spend-1');
+  assert.ok(fulfillRes.claim.comment.includes('Оригінальний коментар'));
+  assert.ok(fulfillRes.claim.comment.includes('Видано особисто'));
+
+  // Must NEVER deduct points again
+  assert.strictEqual(txSheet._rows.length, txCountBefore);
+  assert.strictEqual(auditSheet._rows.length, 2); // header + 1 audit row
+  assert.ok(String(auditSheet._rows[1][6]).includes('anonymous@visitor'));
+
+  const fulfilledAtFirst = fulfillRes.claim.fulfilledAtUtc;
+
+  // Idempotent replay with same commandId -> ok: true, idempotent: true, unchanged dates & audit count
+  const replaySameCmd = sandboxAnon.gasExecutePointsCommand('sheet-bound-status', {
+    type: 'transition_claim',
+    claimId: 'claim-101',
+    nextStatus: 'fulfilled',
+    comment: 'Видано особисто',
+    commandId: 'cmd-mark-issued-101',
+  });
+  assert.strictEqual(replaySameCmd.ok, true);
+  assert.strictEqual(replaySameCmd.idempotent, true);
+  assert.strictEqual(replaySameCmd.claim.fulfilledAtUtc, fulfilledAtFirst);
+  assert.strictEqual(txSheet._rows.length, txCountBefore);
+  assert.strictEqual(auditSheet._rows.length, 2);
+
+  // Different commandId on already-fulfilled claim -> INVALID_STATUS and no overwrite
+  const replayDiffCmd = sandboxAnon.gasExecutePointsCommand('sheet-bound-status', {
+    type: 'transition_claim',
+    claimId: 'claim-101',
+    nextStatus: 'fulfilled',
+    commandId: 'cmd-mark-issued-101-dup',
+  });
+  assert.strictEqual(replayDiffCmd.ok, false);
+  assert.strictEqual(replayDiffCmd.code, 'INVALID_STATUS');
+  assert.strictEqual(auditSheet._rows.length, 2);
+
+  // Trying to revert fulfilled -> approved anonymously is blocked with AUTH_REQUIRED_PRIVILEGED_MUTATION
+  const revertApprove = sandboxAnon.gasExecutePointsCommand('sheet-bound-status', {
+    type: 'transition_claim',
+    claimId: 'claim-101',
+    nextStatus: 'approved',
+    commandId: 'cmd-revert-101',
+  });
+  assert.strictEqual(revertApprove.ok, false);
+  assert.strictEqual(revertApprove.code, 'AUTH_REQUIRED_PRIVILEGED_MUTATION');
+});
+
+runTest('G12: Anonymous cancellation refunds once, retains dates/audit, blocks double refund, and respects expiry rules', () => {
+  const ss = createPointsMockSpreadsheet({ id: 'sheet-bound-cancel', ownerEmail: 'owner@example.com' });
+  const txSheet = ss.getSheetByName('Операції балів');
+  const claimsSheet = ss.getSheetByName('Отримані бонуси');
+  const auditSheet = ss.getSheetByName('Журнал змін');
+
+  // Claim 1: spent from EXPIRED January points (expired 2025-03-01)
+  txSheet.appendRow(['ptx-old-award', 'emp-perf-1', 'monthly_allocation', 40, 'base', 'Січень 2025', '', '', '', '', '2025-01-05T08:00:00.000Z', '2025-01-05T08:00:00.000Z', 'owner@example.com', 'cmd-old-aw', '', '2025-01', '2025-03-01T00:00:00.000Z']);
+  txSheet.appendRow(['ptx-old-spend', 'emp-perf-1', 'reward_spend', -40, 'bonus:bon-coffee', 'Бонус: Кава (×1)', '', '', '', '', '2025-01-10T10:00:00.000Z', '2025-01-10T10:00:00.000Z', 'owner@example.com', 'cmd-old-sp', '', '2025-01', '']);
+  claimsSheet.appendRow([
+    'claim-exp-1', 'bon-coffee', 'Кава', 'emp-perf-1', 1, 40, 40,
+    '2025-01-10T10:00:00.000Z', 'fulfilled', '2025-01-11T12:00:00.000Z', 'Старе видане',
+    'cmd-claim-exp-1', '2025-01-11T12:00:00.000Z', 'owner@example.com',
+    '2025-01-10T11:00:00.000Z', 'ptx-old-spend', 'elig-1',
+  ]);
+
+  const sandboxAnon = createPointsGasSandbox({
+    spreadsheets: [ss],
+    activeSpreadsheet: ss,
+    scriptProperties: {
+      BOUND_SPREADSHEET_ID: 'sheet-bound-cancel',
+      POINTS_ANONYMOUS_SPREADSHEET_ID: 'sheet-bound-cancel',
+    },
+    activeUserEmail: '',
+  });
+
+  const cancelRes = sandboxAnon.gasExecutePointsCommand('sheet-bound-cancel', {
+    type: 'transition_claim',
+    claimId: 'claim-exp-1',
+    nextStatus: 'cancelled',
+    comment: 'Скасовано помилкове',
+    commandId: 'cmd-cancel-exp-1',
+  });
+  assert.strictEqual(cancelRes.ok, true);
+  assert.strictEqual(cancelRes.claim.status, 'cancelled');
+  assert.strictEqual(cancelRes.claim.requestedAtUtc, '2025-01-10T10:00:00.000Z');
+  assert.strictEqual(cancelRes.claim.approvedAtUtc, '2025-01-10T11:00:00.000Z');
+  assert.strictEqual(cancelRes.claim.fulfilledAtUtc, '2025-01-11T12:00:00.000Z');
+  assert.ok(cancelRes.refundTransaction);
+  assert.strictEqual(cancelRes.refundTransaction.reversalOfTransactionId, 'ptx-old-spend');
+  assert.strictEqual(cancelRes.refundTransaction.expiresAtUtc, '');
+  assert.strictEqual(txSheet._rows.length, 4); // header + award + spend + 1 refund
+  assert.strictEqual(auditSheet._rows.length, 2);
+
+  // Verify expiry rule: cancelling claim funded by EXPIRED points must NOT resurrect balance!
+  const loadedAfterCancel = sandboxAnon.gasLoadAllData('sheet-bound-cancel');
+  const perfWallet = engine.computeEmployeePointsState(
+    'emp-perf-1',
+    engine.resolveEffectiveEmployeePointsConfig('emp-perf-1', loadedAfterCancel.pointsRoles, loadedAfterCancel.pointsProfiles),
+    loadedAfterCancel.pointsTransactions,
+    new Date('2026-12-30T12:00:00.000Z')
+  );
+  assert.strictEqual(perfWallet.availablePoints, 0);
+
+  // Idempotent replay with same commandId creates no second refund or audit row
+  const replaySame = sandboxAnon.gasExecutePointsCommand('sheet-bound-cancel', {
+    type: 'transition_claim',
+    claimId: 'claim-exp-1',
+    nextStatus: 'cancelled',
+    commandId: 'cmd-cancel-exp-1',
+  });
+  assert.strictEqual(replaySame.ok, true);
+  assert.strictEqual(replaySame.idempotent, true);
+  assert.strictEqual(txSheet._rows.length, 4);
+  assert.strictEqual(auditSheet._rows.length, 2);
+
+  // Second cancel with different commandId fails closed and creates no second refund
+  const replayDiff = sandboxAnon.gasExecutePointsCommand('sheet-bound-cancel', {
+    type: 'transition_claim',
+    claimId: 'claim-exp-1',
+    nextStatus: 'cancelled',
+    commandId: 'cmd-cancel-exp-1-second',
+  });
+  assert.strictEqual(replayDiff.ok, false);
+  assert.strictEqual(replayDiff.code, 'INVALID_STATUS');
+  assert.strictEqual(txSheet._rows.length, 4);
+  assert.strictEqual(auditSheet._rows.length, 2);
+
+  // Re-opening cancelled claim to fulfilled is blocked
+  const reopen = sandboxAnon.gasExecutePointsCommand('sheet-bound-cancel', {
+    type: 'transition_claim',
+    claimId: 'claim-exp-1',
+    nextStatus: 'fulfilled',
+    commandId: 'cmd-reopen-exp-1',
+  });
+  assert.strictEqual(reopen.ok, false);
+  assert.strictEqual(reopen.code, 'INVALID_STATUS');
+});
+
+runTest('G13: Strict guards on anonymous transition_claim (unconfigured sheet, wrong sheet, conflict, invalid/missing/duplicate ID, invalid status, signed-in non-admin)', () => {
+  const allowedSheet = createPointsMockSpreadsheet({ id: 'sheet-allowed-tr', ownerEmail: 'owner@example.com' });
+  const otherSheet = createPointsMockSpreadsheet({ id: 'sheet-other-tr', ownerEmail: 'other@example.com' });
+  const claimsSheet = allowedSheet.getSheetByName('Отримані бонуси');
+  claimsSheet.appendRow(['claim-dup', 'bon-coffee', 'Кава', 'emp-perf-1', 1, 40, 40, '2026-11-10T10:00:00.000Z', 'approved', '', '', 'c1', '2026-11-10T10:00:00.000Z', '', '', '', '']);
+  claimsSheet.appendRow(['claim-dup', 'bon-coffee', 'Кава', 'emp-perf-1', 1, 40, 40, '2026-11-10T10:00:00.000Z', 'approved', '', '', 'c2', '2026-11-10T10:00:00.000Z', '', '', '', '']);
+
+  // 1. Unconfigured POINTS_ANONYMOUS_SPREADSHEET_ID (even with BOUND_SPREADSHEET_ID set)
+  const unconfSandbox = createPointsGasSandbox({
+    spreadsheets: [allowedSheet],
+    activeSpreadsheet: allowedSheet,
+    scriptProperties: { BOUND_SPREADSHEET_ID: 'sheet-allowed-tr' },
+    activeUserEmail: '',
+  });
+  const unconfRes = unconfSandbox.gasExecutePointsCommand('sheet-allowed-tr', {
+    type: 'transition_claim',
+    claimId: 'claim-1',
+    nextStatus: 'fulfilled',
+    commandId: 'cmd-unconf',
+  });
+  assert.strictEqual(unconfRes.ok, false);
+  assert.strictEqual(unconfRes.code, 'ANONYMOUS_WRITES_NOT_CONFIGURED');
+
+  // 2. Mismatched target spreadsheet
+  const anonSandbox = createPointsGasSandbox({
+    spreadsheets: [allowedSheet, otherSheet],
+    activeSpreadsheet: allowedSheet,
+    scriptProperties: {
+      BOUND_SPREADSHEET_ID: 'sheet-allowed-tr',
+      POINTS_ANONYMOUS_SPREADSHEET_ID: 'sheet-allowed-tr',
+    },
+    activeUserEmail: '',
+  });
+  const wrongSheetRes = anonSandbox.gasExecutePointsCommand('sheet-other-tr', {
+    type: 'transition_claim',
+    claimId: 'claim-1',
+    nextStatus: 'fulfilled',
+    commandId: 'cmd-wrong-sheet',
+  });
+  assert.strictEqual(wrongSheetRes.ok, false);
+  assert.strictEqual(wrongSheetRes.code, 'ANONYMOUS_SHEET_MISMATCH');
+
+  // 3. Conflicting BOUND_SPREADSHEET_ID and POINTS_ANONYMOUS_SPREADSHEET_ID
+  const conflictSandbox = createPointsGasSandbox({
+    spreadsheets: [allowedSheet, otherSheet],
+    activeSpreadsheet: allowedSheet,
+    scriptProperties: {
+      BOUND_SPREADSHEET_ID: 'sheet-other-tr',
+      POINTS_ANONYMOUS_SPREADSHEET_ID: 'sheet-allowed-tr',
+    },
+    activeUserEmail: '',
+  });
+  const conflictRes = conflictSandbox.gasExecutePointsCommand('sheet-allowed-tr', {
+    type: 'transition_claim',
+    claimId: 'claim-1',
+    nextStatus: 'fulfilled',
+    commandId: 'cmd-conflict',
+  });
+  assert.strictEqual(conflictRes.ok, false);
+  assert.strictEqual(conflictRes.code, 'ANONYMOUS_SHEET_MISMATCH');
+
+  // 4. Missing/invalid/unknown/duplicate claimId
+  const emptyIdRes = anonSandbox.gasExecutePointsCommand('sheet-allowed-tr', {
+    type: 'transition_claim',
+    claimId: '   ',
+    nextStatus: 'fulfilled',
+    commandId: 'cmd-empty-id',
+  });
+  assert.strictEqual(emptyIdRes.ok, false);
+  assert.strictEqual(emptyIdRes.code, 'VALIDATION_ERROR');
+
+  const notFoundRes = anonSandbox.gasExecutePointsCommand('sheet-allowed-tr', {
+    type: 'transition_claim',
+    claimId: 'claim-nonexistent',
+    nextStatus: 'fulfilled',
+    commandId: 'cmd-not-found',
+  });
+  assert.strictEqual(notFoundRes.ok, false);
+  assert.strictEqual(notFoundRes.code, 'NOT_FOUND');
+
+  const dupIdRes = anonSandbox.gasExecutePointsCommand('sheet-allowed-tr', {
+    type: 'transition_claim',
+    claimId: 'claim-dup',
+    nextStatus: 'fulfilled',
+    commandId: 'cmd-dup-id',
+  });
+  assert.strictEqual(dupIdRes.ok, false);
+  assert.strictEqual(dupIdRes.code, 'DUPLICATE_CLAIM_ID');
+
+  // 5. Disallowed nextStatus ('requested', 'approved', bogus)
+  for (const badStatus of ['requested', 'approved', 'issued', '']) {
+    const badRes = anonSandbox.gasExecutePointsCommand('sheet-allowed-tr', {
+      type: 'transition_claim',
+      claimId: 'claim-dup',
+      nextStatus: badStatus,
+      commandId: `cmd-bad-${badStatus}`,
+    });
+    assert.strictEqual(badRes.ok, false);
+    assert.strictEqual(badRes.code, 'AUTH_REQUIRED_PRIVILEGED_MUTATION');
+  }
+
+  // 6. Signed-in non-admin user still blocked with FORBIDDEN_PRIVILEGED_MUTATION
+  const nonAdminSandbox = createPointsGasSandbox({
+    spreadsheets: [allowedSheet],
+    activeSpreadsheet: allowedSheet,
+    scriptProperties: {
+      BOUND_SPREADSHEET_ID: 'sheet-allowed-tr',
+      POINTS_ANONYMOUS_SPREADSHEET_ID: 'sheet-allowed-tr',
+    },
+    activeUserEmail: 'olena@example.com',
+  });
+  const nonAdminRes = nonAdminSandbox.gasExecutePointsCommand('sheet-allowed-tr', {
+    type: 'transition_claim',
+    claimId: 'claim-dup',
+    nextStatus: 'fulfilled',
+    commandId: 'cmd-nonadmin-tr',
+  });
+  assert.strictEqual(nonAdminRes.ok, false);
+  assert.strictEqual(nonAdminRes.code, 'FORBIDDEN_PRIVILEGED_MUTATION');
+});
+
+runTest('G14: BonusesView UI text accurately describes external fulfillment and status marking vs Google-authenticated actions', () => {
+  const bonusesViewCode = fs.readFileSync('src/components/BonusesView.tsx', 'utf8');
+  assert(!bonusesViewCode.includes('Погодження, виконання, скасування та видача бонусів перевіряються на сервері через особу Google'));
+  assert(bonusesViewCode.includes('поза застосунком'));
+  assert(bonusesViewCode.includes('POINTS_ANONYMOUS_SPREADSHEET_ID'));
+  assert(bonusesViewCode.includes('AUTH_REQUIRED_PRIVILEGED_MUTATION'));
 });
 
 // Clean up temporary directory
