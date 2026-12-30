@@ -36,6 +36,7 @@ import {
   detectDuplicateIncident,
   formatKyivDateTime,
   getKyivDateParts,
+  normalizeMonthKey,
   OTHER_REASON_ID,
   POINTS_OPERATION_LABELS,
   POINTS_ROLE_LABELS,
@@ -200,12 +201,17 @@ export const PointsTeamView: React.FC<PointsTeamViewProps> = ({
     }
   };
 
+  const getTxMonthKey = (tx: PointsTransaction): string =>
+    normalizeMonthKey(tx.monthKey, tx.occurredAtUtc || tx.createdAtUtc);
+
   const employeeMonths = useMemo(() => {
     const set = new Set<string>([currentKyivMonth]);
     pointsTransactions
       .filter((t) => ledgerScope === 'all' || t.employeeId === selectedEmployeeId)
-      .filter((t) => Boolean(t.monthKey))
-      .forEach((t) => set.add(t.monthKey));
+      .forEach((t) => {
+        const mk = getTxMonthKey(t);
+        if (mk) set.add(mk);
+      });
     return Array.from(set).sort().reverse();
   }, [pointsTransactions, selectedEmployeeId, ledgerScope, currentKyivMonth]);
 
@@ -220,9 +226,10 @@ export const PointsTeamView: React.FC<PointsTeamViewProps> = ({
   }, [pointsTransactions]);
 
   const filteredLedger = useMemo(() => {
+    const normalizedFilterMonth = filterMonth === 'all' ? 'all' : normalizeMonthKey(filterMonth);
     return pointsTransactions
       .filter((t) => ledgerScope === 'all' || t.employeeId === selectedEmployeeId)
-      .filter((t) => filterMonth === 'all' || t.monthKey === filterMonth)
+      .filter((t) => normalizedFilterMonth === 'all' || getTxMonthKey(t) === normalizedFilterMonth)
       .filter((t) => filterOpType === 'all' || t.operationType === filterOpType)
       .sort((a, b) => (b.occurredAtUtc || b.createdAtUtc || '').localeCompare(a.occurredAtUtc || a.createdAtUtc || ''));
   }, [pointsTransactions, selectedEmployeeId, ledgerScope, filterMonth, filterOpType]);
@@ -256,7 +263,10 @@ export const PointsTeamView: React.FC<PointsTeamViewProps> = ({
   const isCurrentPeriodClosed = useMemo(
     () =>
       pointsPeriods.some(
-        (p) => p.employeeId === selectedEmployeeId && p.monthKey === currentKyivMonth && p.status === 'closed'
+        (p) =>
+          p.employeeId === selectedEmployeeId &&
+          normalizeMonthKey(p.monthKey) === currentKyivMonth &&
+          p.status === 'closed'
       ),
     [pointsPeriods, selectedEmployeeId, currentKyivMonth]
   );
@@ -1010,8 +1020,12 @@ export const PointsTeamView: React.FC<PointsTeamViewProps> = ({
                   ? employees.find((e) => e.id === tx.relatedEmployeeId)
                   : null;
                 const proj = tx.projectId ? projects.find((p) => p.id === tx.projectId) : null;
+                const txMonthKey = getTxMonthKey(tx);
                 const periodClosed = pointsPeriods.some(
-                  (p) => p.employeeId === tx.employeeId && p.monthKey === tx.monthKey && p.status === 'closed'
+                  (p) =>
+                    p.employeeId === tx.employeeId &&
+                    normalizeMonthKey(p.monthKey) === txMonthKey &&
+                    p.status === 'closed'
                 );
 
                 return (
@@ -1038,7 +1052,7 @@ export const PointsTeamView: React.FC<PointsTeamViewProps> = ({
 
                       <div className="text-[10px] text-gray-1 flex flex-wrap gap-x-3 gap-y-0.5 tabular-nums">
                         <span>{formatKyivDateTime(tx.occurredAtUtc || tx.createdAtUtc)}</span>
-                        <span>Період: {tx.monthKey}</span>
+                        <span>Період: {txMonthKey}</span>
                         {proj && <span>Проєкт: {proj.name}</span>}
                         {relEmp && <span>Колега: {relEmp.name}</span>}
                         {tx.expiresAtUtc && isPositive && <span>Діє до: {formatKyivDateTime(tx.expiresAtUtc)}</span>}
